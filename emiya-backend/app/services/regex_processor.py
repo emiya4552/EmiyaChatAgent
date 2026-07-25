@@ -40,15 +40,14 @@ SUBSTITUTE_RAW = 1        # 跑宏，原值嵌入
 SUBSTITUTE_ESCAPED = 2    # 跑宏，对结果做正则转义后嵌入
 
 
-# ─── 前文/后文占位符（兼容 JS `$\`` / `$'`） ─────────────────────
-# Python regex 没有原生"前文/后文"引用，但 sub 的 callable 形式可拿到
-# match.string + start/end，所以完全可以等价实现：
-#   _convert_replacement 输出阶段把 `$\`` 替换为 \x00JSPRE\x00
-#                            把 `$'`  替换为 \x00JSPOST\x00
-# RegexProcessor 调 sub 时检测占位符，存在时改走 callable 路径替换
-# \x00 是控制字符，野生 ST 卡正文几乎不会出现，碰撞概率视为 0
-_JS_PRE_TOKEN = "\x00JSPRE\x00"
-_JS_POST_TOKEN = "\x00JSPOST\x00"
+# ─── JS `$\`` / `$'`（前文 / 后文）：按字面处理，不做替换 ─────────────
+# 真 ST 的 regex 用**替换函数(callback)**，返回串按字面插入，`$\``/`$'` 不会被
+# JS 二次解释；ST 的 substituteRegexParams 也只认 $1/$&/{{match}} 这类，**不支持**
+# prematch/postmatch。故卡里的 `$\`` 绝大多数是**字面**——嵌在 `new RegExp(\`…$\`)`
+# 这类"正则结束锚 $ + 模板闭合反引号"里。早期这里把 `$\``/`$'` 实现成 prematch/
+# postmatch，反把卡的字面 `$\`` 吃成空串（开场标记在开头时 prematch 为空）→ 模板
+# 字符串未闭合 → 开场脚本 `SyntaxError: missing ) after argument list`。改回按字面
+# 保留后与 ST 对齐（实测 WuWa Solaris-3 开场白脚本恢复正常）。
 
 
 # ─── parse_js_regex ─────────────────────────────────────────────
@@ -115,7 +114,7 @@ def _convert_replacement(js_replacement: str) -> str:
       $&  (whole match)         \\g<0>
       $$  (literal $)           $
       $<name> (named group)     \\g<name>
-      $`  / $'  (pre/post)      ❌ 丢弃 + warning
+      $`  / $'  (pre/post)      按字面保留（ST 不支持 prematch/postmatch）
       字面 \\                    \\\\
       字面 $（不属于上面任一种） $
 
@@ -159,15 +158,15 @@ def _convert_replacement(js_replacement: str) -> str:
                 i += 2
                 continue
 
-            # $` / $' → JS 的前文 / 后文。Python regex 没有原生引用，但 sub
-            # 的 callable 形式拿得到 match.string + start/end，所以输出占位符
-            # 留给 _do_sub_with_pre_post 时还原（见模块顶部 _JS_PRE_TOKEN 注释）
+            # $` / $' → ST 不支持 prematch/postmatch，且卡里多为**字面**（正则结束锚 $ +
+            # 模板反引号，如 `new RegExp(`…$`)`）。按字面保留 $ + 反引号/单引号，别当占位符
+            # （见模块顶部注释；曾误实现成 prematch → 吃掉开场脚本的 `$`` → SyntaxError）。
             if nxt == "`":
-                out.append(_JS_PRE_TOKEN)
+                out.append("$`")
                 i += 2
                 continue
             if nxt == "'":
-                out.append(_JS_POST_TOKEN)
+                out.append("$'")
                 i += 2
                 continue
 
@@ -279,30 +278,13 @@ def _do_sub(
     replacement: str,
     text: str,
 ) -> str:
-    """统一的 sub 入口；按需 fallback 到 callable 模式以支持 JS 前文/后文占位。
+    """统一的 sub 入口。replacement 已由 _convert_replacement 转成 Python 风格
+    （`\\g<N>` + 字面），直接走 regex 模块的快路径。
 
-    无 `$\`` / `$'` 占位符时走 pattern.sub(str, str) 快路径（regex 模块内部
-    高效解析 \\g<N>）；有占位符时走 callable 形式，每次匹配时用
-    match.expand 处理标准组引用，再手动替换前/后文占位。
-
-    所有逻辑都在 _convert_replacement 调用之后，replacement 此时已是
-    Python 风格的 `\\g<N>` + 可能的占位符。
+    注：`$\`` / `$'` 现按字面保留（ST 不支持 prematch/postmatch，见模块顶部注释），
+    故不再需要 callable 兜底路径。
     """
-    has_pre = _JS_PRE_TOKEN in replacement
-    has_post = _JS_POST_TOKEN in replacement
-    if not has_pre and not has_post:
-        return pattern.sub(replacement, text)
-
-    def _repl(m: regex.Match) -> str:
-        # match.expand 用与 sub(str, ...) 一致的语法解析 \\g<N>、\\\\ 等
-        out = m.expand(replacement)
-        if has_pre:
-            out = out.replace(_JS_PRE_TOKEN, m.string[:m.start()])
-        if has_post:
-            out = out.replace(_JS_POST_TOKEN, m.string[m.end():])
-        return out
-
-    return pattern.sub(_repl, text)
+    return pattern.sub(replacement, text)
 
 
 def _sanitize_invalid_group_refs(

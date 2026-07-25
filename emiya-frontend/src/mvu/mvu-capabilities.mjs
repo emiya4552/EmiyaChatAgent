@@ -11,12 +11,21 @@ const LOCAL = new Set([
 const READ = new Set([
   'getWorldbook', 'getWorldInfo', 'getLorebook', 'getCharLorebooks',
   'getChatMessages', // 读会话楼层（卡 UI 读历史，如飞讯终端）
+  // ADR-6：卡 toastr → EMIYA 通知（显示一条 toast）。无副作用/不花钱/不改会话 → 归 read（默认允许）。
+  'notify',
+  // 卡的 localStorage 偏好持久化（协议已接受 / 悬浮窗位置 / 面板折叠态）。写的是浏览器本地、且被父窗口
+  // 限制在按卡隔离的命名空间里，碰不到 JWT，也不花钱/不改会话 → 同 notify 归 read。
+  'saveCardStorage',
 ])
 const DANGEROUS = new Set([
   'generateRaw', 'generate', 'setChatMessages', 'createChatMessages', 'deleteChatMessages',
   // 卡驱动"写入对话"：卡替用户发一条消息并触发生成（角色创建自动开场、选项式推进等）。
   // 花 token + 推进 RP，故归 dangerous；但可见、用户点卡内按钮触发，是危险里最温和的一类。
   'sendMessage',
+  // ADR-6：卡把开场提示词填进 #send_textarea + 派发 input（不点发送，等用户手动发，如 WuWa 开启旅程）。
+  // 沙箱里那是隐藏假框，故把值桥回父窗口写进 EMIYA 真输入框。仅"填入"、不发送，是危险里最温和的；随
+  // 假发送 DOM（dangerous 时才装）一起触发，归 dangerous 保持一致。
+  'setChatInput',
 ])
 
 /** 分类一个能力。`getVariables({type:'global'})` 归 read（读全局会话变量），否则归 local（本回合 stat_data）。 */

@@ -279,7 +279,7 @@ export function applyOps(statData, ops) {
 // ============================================================
 // 薄 Mvu 门面
 // ============================================================
-export function createThinMvu({ z = null, eventEmit } = {}) {
+export function createThinMvu({ eventEmit } = {}) {
   let statData = {}
   let schema = null
   const events = {
@@ -296,7 +296,17 @@ export function createThinMvu({ z = null, eventEmit } = {}) {
 
   const Mvu = {
     events,
-    getMvuData() { return { stat_data: statData } },
+    // 返回**活绑定**包装：对 `.stat_data` 的读取透传内部 statData，赋值写回内部 statData。
+    // 对齐 ST/MagVarUpdate 语义——卡在 setInterval / VARIABLE_UPDATE_ENDED 里拿到的 mvuData
+    // 就是活变量，`vars.stat_data = processedData` 会被持久化。若返回普通一次性 `{stat_data}`，
+    // 卡的派生结果（如 剧情显示）永不落地 → 轮询守卫（`!title||'初始化中...'`）恒真 → runLogicFlow
+    // 每 tick 重算+重注入，永不收敛（失控循环 + getChatMessages 后端请求风暴）。
+    getMvuData() {
+      return {
+        get stat_data() { return statData },
+        set stat_data(v) { if (v) statData = v },
+      }
+    },
     replaceMvuData(mvuData) { if (mvuData && mvuData.stat_data) statData = mvuData.stat_data; return mvuData },
     setStatData(s) { statData = s || {} },
     getStatData() { return statData },

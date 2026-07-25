@@ -105,6 +105,15 @@ watch(() => chatUi.openConfigSignal, () => {
   showConfigPanel.value = true
 })
 
+// ADR-6：卡的 toastr 反馈（经 notify 能力桥 → chatStore.pendingToast）用 naive-ui message 显示，
+// 让卡的"开场数据已就绪"/"请手动发送"/报错等提示可见（原先 Host 里 toastr 是空代理，全被吞）。
+watch(() => chatStore.pendingToast, (t) => {
+  if (!t || !t.message) return
+  const fn = (msg as unknown as Record<string, (m: string) => void>)[t.level] || msg.info
+  fn(t.message)
+  chatStore.pendingToast = null
+})
+
 // 感知系统开关（ADR-0020）：对话级 analyze_emotion 显式为 false 时，隐藏对话内的
 // mood/关系条/里程碑指示器。必须显式判 !== false —— 历史开过感知的对话 DB 里已存
 // current_mood/relationship 数据，只靠"有没有数据"判断会在关闭后仍露出指示器。
