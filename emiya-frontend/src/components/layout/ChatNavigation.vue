@@ -122,16 +122,16 @@
       >
         <span aria-hidden="true">♡</span><span class="action-label">情感分析</span>
       </button>
-      <!-- 卡界面危险能力：仅 MVU 卡 -->
+      <!-- 卡操作权限（授权卡界面调 AI / 改会话楼层，ADR-0008d）：仅 MVU 卡 -->
       <button
         v-if="isMvuConversation"
         type="button"
         :class="['dock-action', { active: mvuDangerousOn }]"
         :disabled="togglingDangerous"
-        title="ADR-0008d：允许卡界面调用 LLM 生成、修改会话楼层。默认关闭，仅对信任的卡开启（下次载卡生效）"
+        title="允许此卡界面调用 AI 生成、增删改本会话楼层。默认关闭，仅对信任的卡开启（下次载卡生效）"
         @click="toggleMvuDangerous"
       >
-        <span aria-hidden="true">⚠</span><span class="action-label">危险能力</span>
+        <span aria-hidden="true">⚠</span><span class="action-label">卡操作权限</span>
       </button>
       <!-- 卡 UI：仅当卡有可渲染 UI 时出现（非 MVU / 无 UI 卡直接隐藏） -->
       <button
@@ -217,7 +217,7 @@ const replyLengthEnabled = computed(() =>
   currentConversation.value ? currentConversation.value.reply_length_enabled !== false : true,
 )
 
-// 情感分析 / 卡界面危险能力：从"对话设置"面板上移到会话操作栏的即时开关。
+// 情感分析 / 卡操作权限：从"对话设置"面板上移到会话操作栏的即时开关。
 const analyzeEmotionOn = computed(() => currentConversation.value?.analyze_emotion !== false)
 const mvuDangerousOn = computed(() => !!(currentConversation.value?.mvu_capabilities as { dangerous?: boolean } | undefined)?.dangerous)
 // 是否 MVU 卡：以对话已播种的 MVU 状态判定(建对话时同步播种,initialized 即代表有 stat_data)。
@@ -253,7 +253,7 @@ async function toggleMvuDangerous() {
   try {
     const updated = await setMvuCapabilities(conv.id, next)
     patchConversation(conv.id, { mvu_capabilities: updated.mvu_capabilities })
-    message.success(next ? '已开启卡界面危险能力（下次载卡生效）' : '已关闭卡界面危险能力')
+    message.success(next ? '已开启卡操作权限（下次载卡生效）' : '已关闭卡操作权限')
   } catch {
     message.error('保存失败')
   } finally {

@@ -154,6 +154,9 @@ export function installTavernHelperApi(win, { requestCap } = {}) {
     replaceScriptTrees: () => P(),
     updateScriptTreesWith: () => P(),
     getAllEnabledScriptButtons: () => [],
+    // 卡 UI init 常调这两个建按钮/接按钮事件（如飞讯 init）；缺了会中途抛错静默 bail（悬浮球建不出来）。
+    getButtonEvent: () => null,
+    appendInexistentScriptButtons: () => {},
 
     // ─────────── 扩展管理（安全降级）───────────
     installExtension: () => P(false),

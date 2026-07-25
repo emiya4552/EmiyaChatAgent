@@ -187,11 +187,17 @@ async def mvu_generate_raw(
     if not messages:
         raise AppException("generateRaw：空 prompt", status_code=400)
 
-    text = await call_deepseek_non_stream(
-        messages,
-        temperature=max(0.0, min(request.temperature, 2.0)),
-        max_tokens=max(1, min(request.max_tokens, _GENERATE_MAX_TOKENS_CAP)),
-    )
+    try:
+        text = await call_deepseek_non_stream(
+            messages,
+            temperature=max(0.0, min(request.temperature, 2.0)),
+            max_tokens=max(1, min(request.max_tokens, _GENERATE_MAX_TOKENS_CAP)),
+        )
+    except Exception as e:  # noqa: BLE001 —— LLM 侧任何失败（限流/5xx/网络/超时）别吐裸 500
+        # 卡的重试/降级逻辑靠响应文本含 "[请求失败]" 判定（见开场脚本 generateQuietPrompt 重试），故回
+        # 200 + 带标记的可读文本，让卡能识别并重试/降级；用户也能看清是 LLM 暂时不可用而非配置问题。
+        logger.error("[MVU-CAP] generateRaw LLM 失败 conv=%s err=%s: %s", conv.id, type(e).__name__, e)
+        return {"text": f"[请求失败] LLM 暂时不可用（{type(e).__name__}），请稍后重试"}
     logger.info("[MVU-CAP] generateRaw conv=%s prompts=%s out_chars=%s", conv.id, len(messages), len(text or ""))
     return {"text": text}
 

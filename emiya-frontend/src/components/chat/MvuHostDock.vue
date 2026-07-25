@@ -44,6 +44,10 @@ function setPe(over: boolean) {
 function onWinMsg(ev: MessageEvent) {
   const d: any = ev.data
   if (!d || d.__mvu == null) return
+  // ADR-6：只认**本 dock iframe** 的上报——消息里 inline 面板运行时（useHtmlIframeRender）也会发
+  // ui-rects/host-pointer，若不按来源过滤会串扰 dock 浮窗的命中检测（rects 被空数组覆盖 → 浮窗点不动）。
+  const f = iframeEl()
+  if (!f || ev.source !== f.contentWindow) return
   if (d.type === 'ui-rects') rects = Array.isArray(d.rects) ? d.rects : []
   else if (d.type === 'host-pointer') setPe(hit(d.x, d.y)) // 已是 iframe 坐标
 }

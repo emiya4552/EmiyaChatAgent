@@ -10,14 +10,14 @@ import {
   mvuGetWorldbook, mvuGetChatMessages, mvuGenerateRaw,
   mvuCreateChatMessages, mvuSetChatMessages, mvuDeleteChatMessages,
 } from '../api/conversation'
-import { setMvuStatData } from '../composables/useHtmlIframeRender'
-// ADR-0008c 阶段2：浏览器 MVU Host（仅当后端开 MVU_BROWSER_RUNTIME、message_done 带
-// mvu_browser_sync 时才懒创建 iframe；flag 关时零开销）。.mjs 无 TS 声明，用 any 承接。
-// @ts-ignore
+import {
+  setMvuStatData, setMvuCapabilityHandler, setMvuCardScripts, setMvuCardStorage,
+  failMvuCardScripts, setMvuReads, disposeMvuMessageRuntimes,
+} from '../composables/useHtmlIframeRender'
+// ADR-0008c 阶段2：浏览器 MVU 卡运行时（仅当后端开 MVU_BROWSER_RUNTIME、message_done 带
+// mvu_browser_sync 时才懒创建 iframe；flag 关时零开销）。类型声明见同名 .d.mts。
 import { MvuHostSession } from '../mvu/mvu-host-session.mjs'
-// @ts-ignore
 import { extractMvuScripts } from '../mvu/card-scripts.mjs'
-// @ts-ignore
 import { makeCapabilityHandler } from '../mvu/mvu-capabilities.mjs'
 
 export const useChatStore = defineStore('chat', () => {
@@ -38,18 +38,24 @@ export const useChatStore = defineStore('chat', () => {
   let _currentPage = 0
   const _pageSize = 200
 
-  // ── ADR-0008c/d：浏览器 MVU Host 会话（懒创建 + 预热 + UI 停靠栏，见 src/mvu/README.md）──
+  // ── 浏览器 MVU 卡运行时会话（懒创建 + 预热 + 卡 UI 覆盖层）。
+  //    拓扑与不变量见 docs/CODE-MAP.md §8「前端卡运行时拓扑」──
   let mvuSession: any = null
   let mvuSessionConvId: string | null = null
-  let mvuInitPromise: Promise<any> | null = null // 建 Host 的在途 promise：并发/重复触发共享同一次构建，避免竞态重建 + 双份 CDN 加载
+  let mvuInitPromise: Promise<any> | null = null // 建运行时的在途 promise：并发/重复触发共享同一次构建，避免竞态重建
   let mvuLastTurnKey: string | null = null        // 已处理的 message_done 去重键（两个 onDone 路径会各触发一次同一回合）
-  // 构建代际号：每次开始构建 / dispose 都 +1。异步构建（拉 CDN 数秒）只在自己这一代仍是最新时才提交
+  // 构建代际号：每次开始构建 / dispose 都 +1。异步构建（拉 persona + 起 iframe）只在自己这一代仍是最新时才提交
   // mvuSession/mvuHostActive，否则丢弃并销毁自身 iframe。防止「慢构建的卡在用户切走后才完成，把旧卡的
   // Host UI 串台到新对话」（如 WuWa）。见 disposeMvuSession / ensureMvuSession。
   let mvuBuildSeq = 0
   // ADR-0008d：卡 UI 停靠栏。容器由 MvuHostDock.vue 注册；mvuHostActive 决定停靠栏是否显示。
   const mvuHostContainer = ref<HTMLElement | null>(null)
   const mvuHostActive = ref(false) // 当前卡有可渲染 UI（logic/ui 脚本）且容器就绪时为真 → 显示停靠栏
+  // ADR-6：卡驱动"注入输入框"（开启旅程等把开场提示词填进 EMIYA 真输入框、由用户手动发送）的中转 ref。
+  // 卡填假 #send_textarea → input → setChatInput 能力 → 这里；ChatInput.vue watch 它写进本地输入框。
+  const chatInputDraft = ref('')
+  // ADR-6：卡的 toastr 反馈 → notify 能力 → 这里；ChatMain.vue watch 它用 naive-ui message 显示。
+  const pendingToast = ref<{ level: string; message: string } | null>(null)
   let _mvuContainerWaiters: Array<(el: HTMLElement | null) => void> = []
   function registerMvuHostContainer(el: HTMLElement | null) {
     mvuHostContainer.value = el
@@ -73,11 +79,21 @@ export const useChatStore = defineStore('chat', () => {
     mvuSessionConvId = null
     mvuInitPromise = null
     mvuHostActive.value = false
+    disposeMvuMessageRuntimes() // ADR-6：拆掉消息级卡运行时（开场面板 / 状态栏）
+  }
+
+  // 卡偏好持久化（协议已接受 / 悬浮窗位置 / 面板折叠态）。卡把这些存 localStorage，而卡运行时在
+  // 不透明源沙箱里没有真 localStorage —— 纯内存 shim 会让用户每开一次会话就重过一遍协议门。
+  // 按**卡**（persona）隔离命名空间：同一张卡的多个会话共享偏好，且卡碰不到 EMIYA 自己的键（JWT）。
+  const _cardStorageKey = (personaId: string) => `mvu-card-storage:${personaId}`
+  function _readCardStorage(personaId: string | null | undefined): Record<string, string> {
+    if (!personaId) return {}
+    try { return JSON.parse(localStorage.getItem(_cardStorageKey(personaId)) || '{}') || {} } catch { return {} }
   }
 
   // ADR-0008d：给某会话构建能力处理器。read（getWorldbook/getChatMessages）默认放行走后端只读端点；
   // dangerous（generateRaw 卡调 LLM / set/create/deleteChatMessages 卡改会话）仅在该会话 opt-in 时放行。
-  function _buildMvuCapabilityHandler(conversationId: string, dangerous: boolean) {
+  function _buildMvuCapabilityHandler(conversationId: string, dangerous: boolean, personaId?: string | null) {
     const cid = conversationId
     const providers = {
       // read
@@ -110,17 +126,51 @@ export const useChatStore = defineStore('chat', () => {
         sendMessage(cid, text, typeof a?.replyLength === 'string' ? a.replyLength : 'medium')
         return Promise.resolve(true)
       },
+      // ADR-6：卡填 #send_textarea（开启旅程等"填入+手动发送"流）→ 桥到 EMIYA 真输入框（ChatInput.vue
+      // 消费 chatInputDraft）。仅填入、不发送，忠于卡"请手动发送"的设计。
+      setChatInput: (a: any) => {
+        chatInputDraft.value = typeof a === 'string' ? a : String(a?.text ?? '')
+        return Promise.resolve(true)
+      },
+      // 卡偏好回写（其 localStorage shim 的 setItem/removeItem/clear 触发）。
+      saveCardStorage: (a: any) => {
+        if (!personaId) return Promise.resolve(false)
+        try { localStorage.setItem(_cardStorageKey(personaId), JSON.stringify(a?.data ?? {})) } catch { /* 配额满等，忽略 */ }
+        return Promise.resolve(true)
+      },
+      // ADR-6：卡 toastr → EMIYA 通知（ChatMain.vue 用 naive-ui message 显示 pendingToast）。
+      notify: (a: any) => {
+        const lvl = String(a?.level ?? 'info')
+        pendingToast.value = {
+          level: ['success', 'error', 'info', 'warning'].includes(lvl) ? lvl : 'info',
+          message: String(a?.message ?? ''),
+        }
+        return Promise.resolve(true)
+      },
     }
     return makeCapabilityHandler({ policy: { read: true, dangerous }, providers })
   }
 
-  // 确保当前对话的 Host 会话就绪。并发/重复调用共享同一 in-flight 构建（去掉双 onDone 造成的双份建 iframe +
-  // 双份 jsdelivr CDN 加载的竞态）。非 MVU 卡（无可跑脚本）返回 null 且不建 iframe。
-  // ADR-0008d：卡有 UI（logic/ui 脚本）时载 UI 脚本 + 把 iframe 挂进停靠栏可见渲染 + 接能力处理器。
+  // C：把会话楼层快照推进 Host —— 卡把 getChatMessages/getVariables 当**同步本地读**（ST 语义），
+  // 我们的桥读是异步的，会破坏卡的同步控制流（拿到 Promise → 循环终止条件全失效 → 扫满全程刷爆桥）。
+  // 改为父窗口在建会话时 + 每回合把楼层快照推给 Host（Host 本地同步切片，零 postMessage/后端）。
+  // range='0-{{lastMessageId}}' 取全部楼层（后端把宏换成 n-1）。best-effort，失败不影响聊天。
+  async function _pushMvuReads(conversationId: string, sess: any) {
+    try {
+      const chat = await mvuGetChatMessages(conversationId, '0-{{lastMessageId}}')
+      sess.setReads(chat || [], {})
+      setMvuReads(chat || []) // ADR-6：同一份楼层快照喂给交互面板运行时（卡的同步 getChatMessages）
+    } catch { /* best-effort */ }
+  }
+
+  // 确保当前对话的卡运行时会话就绪。并发/重复调用共享同一 in-flight 构建（去掉双 onDone 造成的
+  // 双份建 iframe 竞态）。非 MVU 卡（无可跑脚本）返回 null 且不建 iframe。
+  // ADR-0008d：卡有 UI（logic/ui 脚本）时载 UI 脚本 + 把 iframe 挂进覆盖层可见渲染 + 接能力处理器。
   function ensureMvuSession(conversationId: string): Promise<any> {
     // CARD-0002：账户级 MVU 兼容开关 off → 把 MVU 卡当普通卡，不建 Host 会话、不亮卡 UI 停靠栏。
     if (useAuthStore().user?.mvu_compat_enabled === false) {
       mvuHostActive.value = false
+      setMvuCardScripts([]) // 明确"本会话无卡脚本"，让消息级 HTML 别再挂起等待
       return Promise.resolve(null)
     }
     if (mvuSession && mvuSessionConvId === conversationId) return Promise.resolve(mvuSession)
@@ -131,7 +181,7 @@ export const useChatStore = defineStore('chat', () => {
     const p: Promise<any> = (async () => {
       const conv = useConversationStore().list.find((c) => c.id === conversationId) as any
       const personaId = conv?.persona_id
-      if (!personaId) return null
+      if (!personaId) { setMvuCardScripts([]); return null }
       const detail = await fetchPersonaDetail(personaId) as any
       // 卡有没有可渲染 UI（schema-only 如伶伶 → 无 UI，不亮停靠栏）
       const extracted = extractMvuScripts(detail?.card_data, { includeUi: true })
@@ -140,22 +190,33 @@ export const useChatStore = defineStore('chat', () => {
       // 拉 persona / 等容器期间用户可能已切走：本次构建已过期 → 别再建 iframe。
       if (buildSeq !== mvuBuildSeq) return null
       const dangerous = !!(conv?.mvu_capabilities?.dangerous)
+      const cardStorage = _readCardStorage(personaId)
+      setMvuCardStorage(cardStorage) // 消息级运行时用同一份偏好
       const sess = new MvuHostSession({
         includeUi: true,
         visible: !!container,
         hostContainer: container || undefined,
-        capabilityHandler: _buildMvuCapabilityHandler(conversationId, dangerous),
-        dangerous, // 透给 Host：仅 dangerous 开时装假 ST 发送 DOM（卡驱动写入对话，见 mvu-host-bootstrap）
+        capabilityHandler: _buildMvuCapabilityHandler(conversationId, dangerous, personaId),
+        dangerous, // 透给运行时：仅 dangerous 开时装假 ST 发送 DOM（卡驱动写入对话）
+        storage: cardStorage,
       })
       const r = await sess.init(detail?.card_data)
-      // init 拉 CDN 期间用户可能已切走：本次构建已过期 → 销毁自身 iframe，绝不提交/点亮，
+      // init（起 iframe + 注入卡脚本）期间用户可能已切走：本次构建已过期 → 销毁自身 iframe，绝不提交/点亮，
       // 避免旧卡 Host UI 串台到新对话（WuWa 串台根因）。
       if (buildSeq !== mvuBuildSeq) { try { sess.dispose() } catch { /* ignore */ } return null }
-      if (!r?.ok) { sess.dispose(); return null }
+      if (!r?.ok) { sess.dispose(); setMvuCardScripts([]); return null } // 非 MVU 卡
       mvuSession = sess
       mvuHostActive.value = !!container // 有可见 UI 才亮停靠栏
+      // ADR-6：把卡脚本喂给消息级完整运行时（开场角色创建面板会与卡模块 co-located 起一份）。
+      // 同时冲刷此前因脚本未就绪而挂起的面板。
+      setMvuCardScripts(extracted?.scripts || [])
+      void _pushMvuReads(conversationId, sess) // C：建会话即推楼层快照，供卡首帧同步读
       return sess
-    })().catch((e) => { console.warn('[MVU] Host 会话构建失败:', e); return null })
+    })().catch((e) => {
+      console.error('[MVU] 卡会话构建失败:', e)
+      failMvuCardScripts(e) // 挂起的面板落成可见错误，不静默降级成弱环境
+      return null
+    })
     mvuInitPromise = p
     // 失败（resolve null）时，若仍是当前 in-flight，清掉以允许下一回合重试（成功则 mvuSession 已 set）
     void p.then((s) => { if (!s && mvuInitPromise === p) mvuInitPromise = null })
@@ -182,6 +243,7 @@ export const useChatStore = defineStore('chat', () => {
       }
       // ADR-0008d：把浏览器结算的（含派生的）stat_data 喂给状态栏 HTML 显示环境
       setMvuStatData(stat_data)
+      void _pushMvuReads(conversationId, sess) // C：新回合楼层已落库 → 刷新 Host 的同步读快照
       // ADR-0008c UP 通道：把浏览器结算的 stat_data 回传后端持久化（含派生字段，比后端版更全）。
       // fire-and-forget，失败不影响聊天；下一轮后端仍会用持久化后的这份作基线。
       updateMvuState(conversationId, stat_data).catch((e) => console.warn('[MVU] UP 回传失败:', e))
@@ -202,8 +264,13 @@ export const useChatStore = defineStore('chat', () => {
     {
       const conv = useConversationStore().list.find((c) => c.id === conversationId) as any
       setMvuStatData(conv?.variables?.stat_data || {})
+      // ADR-5：给消息显示 iframe 装能力桥（与 Host 同一个 capabilityHandler）——让开场角色创建/选项式
+      // 推进等消息内交互 UI 能真发消息/触发生成。dangerous 决定是否装假 #send_textarea 发送 DOM。
+      const dangerous = !!conv?.mvu_capabilities?.dangerous
+      setMvuCapabilityHandler(_buildMvuCapabilityHandler(conversationId, dangerous, conv?.persona_id), dangerous)
+      setMvuCardStorage(_readCardStorage(conv?.persona_id)) // 卡偏好（协议已接受等）随会话就位
     }
-    // 预热：开会话时就后台构建 Host（拉 jsdelivr CDN 依赖 ~数秒），把首回合的构建成本挪到"读历史/打字"
+    // 预热：开会话时就后台构建运行时（起 iframe + 注入卡脚本），把首回合的构建成本挪到"读历史/打字"
     // 阶段，等用户发消息拿到 mvu_browser_sync 时 applyTurn 已可瞬时结算。非 MVU 卡不建 iframe（init 返回
     // ok:false）。best-effort，失败不影响聊天。
     void ensureMvuSession(conversationId)
@@ -464,6 +531,10 @@ export const useChatStore = defineStore('chat', () => {
     // ADR-0008d：卡 UI 停靠栏（MvuHostDock.vue 注册容器 / 据 mvuHostActive 显示）
     mvuHostActive,
     registerMvuHostContainer,
+    // ADR-6：卡"注入输入框"中转（ChatInput.vue 消费）
+    chatInputDraft,
+    // ADR-6：卡 toastr 反馈中转（ChatMain.vue 用 naive-ui message 显示）
+    pendingToast,
     fetchMessages,
     loadEarlierMessages,
     sendMessage,

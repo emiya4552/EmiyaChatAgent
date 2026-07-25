@@ -21,7 +21,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { useChatStore } from '../../stores/chat'
 
 const props = defineProps<{
   isGenerating: boolean
@@ -32,7 +33,18 @@ const emit = defineEmits<{
   stop: []
 }>()
 
+const chatStore = useChatStore()
 const inputText = ref('')
+
+// ADR-6：卡的开场"注入输入框"（如 WuWa 开启旅程：填开场提示词 + 提示"请手动发送"）。卡填的是沙箱里
+// 隐藏的假 #send_textarea → 经能力桥 setChatInput → chatStore.chatInputDraft → 这里写进真输入框，
+// 用户可见、可编辑、手动点发送（忠于卡"手动发送"的设计）。
+watch(() => chatStore.chatInputDraft, (v) => {
+  if (v && v.trim()) {
+    inputText.value = inputText.value.trim() ? inputText.value + '\n' + v : v
+    chatStore.chatInputDraft = ''
+  }
+})
 
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter' && !e.shiftKey) {

@@ -292,10 +292,14 @@
 
       <n-collapse-item title="可见输出格式契约" name="output_contract">
         <div class="params-grid">
+          <div v-if="isMvuCard" class="oc-mvu-notice">
+            此卡为 MVU 卡，输出格式由卡自行接管（内联变量块 + 卡正则），以下契约配置对本对话不生效。
+          </div>
           <n-form-item label="执行模式" label-placement="left">
             <n-select
               v-model:value="ocModeControl"
               :options="ocModeOptions"
+              :disabled="isMvuCard"
               style="width: 220px"
             />
             <span class="switch-hint">
@@ -310,6 +314,7 @@
                 <n-select
                   v-model:value="ocRewriteControl"
                   :options="ocRewriteOptions"
+                  :disabled="isMvuCard"
                   style="width: 160px"
                 />
                 <span class="switch-hint">独立许可，默认继承账户设置；开启后仅在局部修复不足时最多整篇重写一次。</span>
@@ -318,6 +323,7 @@
                 <n-select
                   v-model:value="ocStrictFallbackControl"
                   :options="ocFallbackOptions"
+                  :disabled="isMvuCard"
                   style="width: 160px"
                 />
                 <span class="switch-hint">strict 不可用或预算不足时的降级模式。</span>
@@ -326,6 +332,7 @@
                 <n-select
                   v-model:value="ocRequireConfirmedControl"
                   :options="ocRequireConfirmedOptions"
+                  :disabled="isMvuCard"
                   style="width: 160px"
                 />
                 <span class="switch-hint">
@@ -551,7 +558,8 @@ const anLocal = ref<{
 })
 const togglesLocal = ref<{ analyze_emotion: boolean }>({ analyze_emotion: true })
 
-// ── ADR-0008d：MVU 卡界面危险能力 per-conversation 开关（即时保存，独立于下方 saveAll）──
+// ── ADR-0008d：MVU 卡操作权限 per-conversation 开关（即时保存，独立于下方 saveAll）──
+// 注：此开关已上移到 ChatNavigation 会话操作栏，此处为残留 script（template 未渲染），可清理。
 const mvuDangerousLocal = ref(false)
 const mvuCapSaving = ref(false)
 async function onToggleMvuDangerous(val: boolean) {
@@ -563,7 +571,7 @@ async function onToggleMvuDangerous(val: boolean) {
     const idx = convStore.list.findIndex(c => c.id === convId)
     if (idx !== -1) convStore.list[idx] = { ...convStore.list[idx], mvu_capabilities: updated.mvu_capabilities }
     mvuDangerousLocal.value = val
-    message.success(val ? '已开启卡界面危险能力（下次载卡生效）' : '已关闭卡界面危险能力')
+    message.success(val ? '已开启卡操作权限（下次载卡生效）' : '已关闭卡操作权限')
   } catch (e: any) {
     message.error('保存失败：' + (e?.message || e))
   } finally {
@@ -588,6 +596,9 @@ const variablesCount = computed(() => variablesEntries.value.length)
 const resettingVars = ref(false)
 const reloadingVars = ref(false)
 const mvuState = computed(() => currentConv.value?.mvu_state || null)
+// MVU 卡：输出契约在后端被整体关闭（ADR-0022b：MVU 卡自带输出格式，契约与之冲突+冗余），
+// 故面板里契约配置置灰。口径与 ChatNavigation.isMvuConversation 一致（mvu_state.initialized）。
+const isMvuCard = computed(() => !!mvuState.value?.initialized)
 const showMvuActions = computed(() => {
   const state = mvuState.value
   return Boolean(state?.initialized || state?.source_count || variablesCount.value > 0)
@@ -924,6 +935,16 @@ async function handleSave() {
 .wb-bind { padding: 4px 0; }
 .hint { color: var(--color-text-tertiary); font-size: 12px; margin: 6px 0 0; }
 .switch-hint { color: var(--color-text-tertiary); font-size: 12px; margin-left: 8px; line-height: 1.5; }
+.oc-mvu-notice {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border, #eee);
+  background: var(--color-bg-surface-elevated, #fafafa);
+}
 .budget-planner {
   border: 1px solid var(--color-border, #eee);
   border-radius: 6px;

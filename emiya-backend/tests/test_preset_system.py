@@ -344,6 +344,29 @@ class TestRegexProcessor:
         result = RegexProcessor.apply_prompt_only(messages, scripts)
         assert result[0]["content"] == "before <new>content</new> after"
 
+    def test_dollar_backtick_and_quote_kept_literal(self):
+        r"""$` / $' 按字面保留（ST 不支持 prematch/postmatch）。
+
+        真实卡（WuWa Solaris-3 开场白）在 replaceString 里嵌 `new RegExp(`…$`)`：
+        `$` 是正则结束锚、`` ` `` 是模板字符串闭合反引号。旧实现把 `$`` 当 JS
+        prematch 记号——开场标记在内容开头时 prematch 为空 → `$`` 被吃成空串 →
+        模板未闭合 → 开场脚本 `SyntaxError`。修复后按字面保留。
+        """
+        scripts = [{
+            "scriptName": "opening",
+            "findRegex": "/\\[OPEN\\]/",
+            "replaceString": "x=new RegExp(`(.*)$`,'m'); y=`p$'q`;",
+            "promptOnly": True, "markdownOnly": False,
+            "disabled": False, "placement": [2],
+            "minDepth": None, "maxDepth": None,
+        }]
+        # marker 在开头 → prematch 为空：旧实现会把 $` 吃成空串
+        messages = [{"role": "user", "content": "[OPEN]"}]
+        result = RegexProcessor.apply_prompt_only(messages, scripts)
+        out = result[0]["content"]
+        assert "$`" in out and "$'" in out  # 两个记号都按字面保留
+        assert out == "x=new RegExp(`(.*)$`,'m'); y=`p$'q`;"
+
 
 # ═══════════════════════════════════════════════════════════
 # Slice 6: PresetInjector
