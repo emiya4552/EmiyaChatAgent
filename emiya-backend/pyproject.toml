@@ -1,3 +1,36 @@
+# ── ruff：只读死代码 / 冗余检查 ────────────────────────────────────────────────
+# 定位是**死代码与冗余的证据来源**，不是格式化器，也不承担风格统一职责——
+# 本仓库注释以中文为主、FastAPI/SQLAlchemy 惯例大量触发风格类误报，全开只会淹没真信号。
+# 用法见 CLAUDE.md「代码质量工具」一节。
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = [
+    "alembic/versions",  # 迁移脚本是历史归档，禁止改动（版本链一旦断裂无法恢复）
+]
+
+[tool.ruff.lint]
+# 只选与「这段代码没人用 / 是垃圾」直接相关的规则族：
+#   F        pyflakes —— 未使用 import(F401)、未使用局部变量(F841)、重定义(F811)
+#   E4/E7/E9 pycodestyle 中真正会出错的子集（import 位置、语法层面）
+#   ERA      注释掉的代码块
+#   T20      遗留的 print 调试输出
+#   ARG      未使用的函数参数（重构后遗留参数的线索；误报多，仅作线索不作判决）
+#   PLW0602  声明了 global 却从未赋值（死 global 声明）
+select = ["F", "E4", "E7", "E9", "ERA", "T20", "ARG", "PLW0602"]
+
+[tool.ruff.lint.per-file-ignores]
+# 模型层：SQLAlchemy `Mapped["User"]` 是**字符串前向引用**，由 registry 在运行时解析，
+# 不需要真实导入。ruff 静态看必然报 F821，16 处全为误报（详见 cleanup-plan.md §五 豁免清单）。
+"app/models/*.py" = ["F821"]
+# 包导出门面：__init__.py 里的 import 就是「重导出」，F401 在此是设计意图而非死代码。
+"app/**/__init__.py" = ["F401"]
+# CLI 脚本：print 是**用户可见输出**，不是调试残留。
+"scripts/*.py" = ["T201"]
+"app/scripts/*.py" = ["T201"]
+# 测试：fixture 以参数注入、断言辅助常留未用参数，ARG 在此为常态。
+"tests/*.py" = ["ARG001", "ARG002", "ARG005"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"

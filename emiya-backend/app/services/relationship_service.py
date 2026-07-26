@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """关系服务 — 评估用户与 AI 人设的关系阶段与进展。"""
 import logging
-from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select, func as sa_func
@@ -58,7 +57,6 @@ async def assess_relationship(
     """
     user_uuid = UUID(user_id) if isinstance(user_id, str) else user_id
     persona_uuid = UUID(persona_id) if isinstance(persona_id, str) else persona_id
-    user_persona_uuid = UUID(user_persona_id) if user_persona_id and isinstance(user_persona_id, str) else user_persona_id
     conv_uuid = UUID(conversation_id) if conversation_id and isinstance(conversation_id, str) else conversation_id
 
     # 获取或创建关系记录（用新 key）

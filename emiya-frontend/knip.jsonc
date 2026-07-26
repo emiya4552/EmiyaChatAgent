@@ -1,0 +1,41 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+
+  // knip 的定位：**死代码的证据来源**，不是判决。本仓库 MVU 子系统大量使用动态引用
+  // （卡脚本以字符串注入、window[name] 查找、能力表按字符串键分发），静态分析必然误报。
+  // 下面每一条豁免都对应一个「工具看不见但运行时真实存在」的引用，改动前先读理由。
+  // 用法见 CLAUDE.md「代码质量工具」一节。
+
+  "entry": [
+    "src/main.ts", // SPA 入口（index.html 引用）
+    // ↓ MVU 卡运行时的两个 esbuild 入口。vite.config.ts 的 ENTRIES 表以**字符串路径**引用
+    //   （vite.config.ts:16-17），构建期喂给 esbuild 打成 iife 交给不透明源 iframe 用
+    //   classic <script src> 载入。knip 顺不到这条链，不声明就会把整条 MVU 运行时
+    //   （entry → bootstrap → runtime-core → th-api…）连锁误报成死代码。
+    "src/mvu/mvu-host-entry.mjs",
+    "src/mvu/mvu-view-entry.mjs",
+    "vite.config.ts",
+    "src/**/*.test.{ts,mjs}",
+    "src/**/__tests__/**/*.{ts,mjs}"
+  ],
+
+  "project": ["src/**/*.{ts,mts,mjs,vue}", "vite.config.ts"],
+
+  "ignore": [
+    "dist/**",
+    // .d.mts 是给同名 .mjs 提供类型的声明文件，TS 靠**同名解析**自动关联，不存在显式 import。
+    // knip 只看得到 import 图，必然报成孤儿文件——全部为误报。
+    "src/**/*.d.mts"
+  ],
+
+  "ignoreDependencies": [
+    // 这两个包**不经 import 图使用**：vite.config.ts 直接以 './node_modules/…' 路径读取文件
+    // （FA_DIR:19、JQUERY_UI:20），把 woff2 内联成 data: URI、把 jquery-ui.min.js emit 成
+    // 运行时资产，供 MVU 卡 iframe 自托加载（全链路无第三方 CDN）。
+    // 按 knip 报告删掉 = MVU 卡图标与 jQuery-UI 全部失效。**它们是真在用的。**
+    "@fortawesome/fontawesome-free",
+    "jquery-ui-dist"
+  ],
+
+  "vue": true
+}

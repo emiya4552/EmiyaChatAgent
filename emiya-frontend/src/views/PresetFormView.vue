@@ -149,7 +149,7 @@ import {
   NButton, NIcon, NSpin, NForm, NFormItem, NInput, NInputNumber, NSelect,
   NTabs, NTabPane, NEmpty, NSwitch, useMessage,
 } from 'naive-ui'
-import { ArrowBack, ChevronUp, ChevronDown, CreateOutline } from '@vicons/ionicons5'
+import { ChevronUp, ChevronDown, CreateOutline } from '@vicons/ionicons5'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import { fetchPresetDetail, updatePreset, createPreset } from '../api/preset'

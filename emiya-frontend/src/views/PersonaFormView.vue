@@ -110,14 +110,13 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NButton, NIcon, NSpin, NForm, NFormItem, NInput, NDynamicTags, NSelect, useMessage,
+  NButton, NSpin, NForm, NFormItem, NInput, NDynamicTags, NSelect, useMessage,
 } from 'naive-ui'
-import { ArrowBack } from '@vicons/ionicons5'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import { createPersona, updatePersona, fetchPersonaDetail } from '../api/persona'
 import { fetchWorldbooks } from '../api/worldbook'
-import type { PersonaDetail, WorldbookListItem } from '../types'
+import type { WorldbookListItem } from '../types'
 
 const route = useRoute()
 const router = useRouter()

@@ -174,7 +174,6 @@ def _insert_by_order(
     if after_positions:
         at = min(after_positions)
         return text[:at] + rendered + "\n" + text[at:]
-    sep = "" if text.endswith("\n") or not text else "\n"
     return text.rstrip("\n") + "\n" + rendered + "\n" if text else rendered
 
 

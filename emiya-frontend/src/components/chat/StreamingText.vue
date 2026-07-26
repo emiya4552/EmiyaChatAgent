@@ -6,7 +6,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { renderMarkdown } from '../../utils/markdown'
 import {
   mountHtmlIframes, isHtmlIframeRenderEnabled,

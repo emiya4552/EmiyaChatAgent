@@ -1,13 +1,10 @@
 """模拟 chat_service.py 的完整流程，检查 final_state 是否正确构造。"""
 import asyncio
-from uuid import UUID
 from app.database import AsyncSessionLocal
 from app.services.langgraph.chat_graph import build_analysis_graph
 from app.services.langgraph.state import ChatState
 from app.services.langgraph.nodes import node_post_process
-from app.models.conversation import Conversation
-from app.models.message import Message
-from sqlalchemy import text, select
+from sqlalchemy import text
 
 async def main():
     async with AsyncSessionLocal() as db:

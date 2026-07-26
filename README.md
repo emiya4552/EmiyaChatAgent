@@ -15,7 +15,7 @@ EMIYA 是一个面向**角色扮演与情感陪伴**的 AI 对话平台。你可
 
 - 后端：FastAPI · SQLAlchemy(Async) · LangGraph · PostgreSQL · Redis · ChromaDB
 - 前端：Vue 3 · TypeScript · Pinia · Naive UI · Vite
-- LLM：DeepSeek API
+- LLM：多供应商（DeepSeek / OpenAI / Anthropic / Gemini / 通义 / 智谱 / Moonshot / OpenRouter / 自定义 OpenAI 兼容端点）
 
 ---
 
@@ -31,15 +31,17 @@ EMIYA 是一个面向**角色扮演与情感陪伴**的 AI 对话平台。你可
 docker compose up -d
 ```
 
-会拉起 PostgreSQL(`5432`)、Redis(`6379`)、ChromaDB(`8001`)，端口已与 `.env.example` 默认值对齐。
+会拉起 PostgreSQL(`5432`)、Redis(`6379`)、ChromaDB(`8001`)，端口已与 `emiya-backend/.env.example` 默认值对齐。
 
 ### 2. 配置环境变量
 
 ```bash
-cp .env.example .env
+cp emiya-backend/.env.example emiya-backend/.env
 ```
 
 **最少只需填一项** `DEEPSEEK_API_KEY`（数据库 / Redis / JWT 的默认值已与 docker-compose 对齐，可直接跑）。生产环境记得把 `JWT_SECRET_KEY` 换成长随机串。
+
+> 这里配的是**兜底供应商**。启动后可在「账户设置 → 模型与接口」里添加自己的供应商与模型，按对话覆盖。
 
 ### 3. 启动后端
 
@@ -78,7 +80,8 @@ charAgent/
 │   │   ├── config.py       环境变量配置
 │   │   └── main.py         应用入口
 │   ├── alembic/            数据库迁移
-│   └── tests/              后端测试
+│   ├── tests/              后端测试
+│   └── .env.example        环境变量示例
 ├── emiya-frontend/         Vue 3 前端
 │   └── src/
 │       ├── api/            接口封装
@@ -88,8 +91,7 @@ charAgent/
 │       ├── composables/    组合式逻辑（CSS 注入、iframe 渲染等）
 │       └── styles/         主题令牌与全局样式
 ├── docs/                   架构文档、ADR、调研笔记（未纳入版本库）
-├── docker-compose.yml      PostgreSQL / Redis / ChromaDB
-└── .env.example            环境变量示例
+└── docker-compose.yml      PostgreSQL / Redis / ChromaDB
 ```
 
 ---

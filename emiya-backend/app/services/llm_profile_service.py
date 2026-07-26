@@ -35,7 +35,7 @@ from app.services.llm.providers import (
     get_provider_spec,
     is_known_provider,
 )
-from app.services.llm.resolver import config_from_profile, get_profile
+from app.services.llm.resolver import get_profile
 from app.services.llm.types import LlmConfig, mask_key
 from app.services.llm.urls import assert_host_resolves_public, validate_base_url
 from app.services.llm_service import call_deepseek_non_stream

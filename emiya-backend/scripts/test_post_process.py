@@ -1,6 +1,5 @@
 """测试 node_post_process 直接调用是否正常。"""
 import asyncio
-from uuid import UUID, uuid4
 from app.database import AsyncSessionLocal
 from app.services.langgraph.nodes import node_post_process
 from sqlalchemy import text
@@ -60,7 +59,7 @@ async def main():
         "new_memories_count": 0,
     }
 
-    print(f"\n调用 node_post_process...")
+    print("\n调用 node_post_process...")
     print(f"  conv_id: {test_state['conversation_id']}")
     print(f"  user_id: {test_state['user_id']}")
     print(f"  reply_len: {len(test_state['assistant_reply'])}")

@@ -65,8 +65,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { NButton, NIcon, NTag, NSpin, NPopconfirm, useMessage } from 'naive-ui'
-import { ArrowBack } from '@vicons/ionicons5'
+import { NButton, NTag, NSpin, NPopconfirm, useMessage } from 'naive-ui'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import {

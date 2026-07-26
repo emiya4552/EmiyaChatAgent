@@ -403,13 +403,13 @@
 import { computed, ref, watch } from 'vue'
 import {
   NButton, NCollapse, NCollapseItem, NFormItem, NInput, NInputNumber, NSelect,
-  NSlider, NSwitch, useMessage,
+  NSlider, useMessage,
 } from 'naive-ui'
 import { useConversationStore } from '../../stores/conversation'
 import { useChatStore } from '../../stores/chat'
 import {
   updateConversationConfig, updateConversationToggles, clearConversationVariables,
-  reloadMvuInitialState, setMvuCapabilities,
+  reloadMvuInitialState,
   applyPreset, switchTemplate, switchRegexPreset,
 } from '../../api/conversation'
 import {
@@ -601,27 +601,6 @@ const anLocal = ref<{
   an_interval: 1,
 })
 const togglesLocal = ref<{ analyze_emotion: boolean }>({ analyze_emotion: true })
-
-// ── ADR-0008d：MVU 卡操作权限 per-conversation 开关（即时保存，独立于下方 saveAll）──
-// 注：此开关已上移到 ChatNavigation 会话操作栏，此处为残留 script（template 未渲染），可清理。
-const mvuDangerousLocal = ref(false)
-const mvuCapSaving = ref(false)
-async function onToggleMvuDangerous(val: boolean) {
-  const convId = convStore.currentId
-  if (!convId) return
-  mvuCapSaving.value = true
-  try {
-    const updated = await setMvuCapabilities(convId, val)
-    const idx = convStore.list.findIndex(c => c.id === convId)
-    if (idx !== -1) convStore.list[idx] = { ...convStore.list[idx], mvu_capabilities: updated.mvu_capabilities }
-    mvuDangerousLocal.value = val
-    message.success(val ? '已开启卡操作权限（下次载卡生效）' : '已关闭卡操作权限')
-  } catch (e: any) {
-    message.error('保存失败：' + (e?.message || e))
-  } finally {
-    mvuCapSaving.value = false
-  }
-}
 
 // ── MVU 对话级变量展示 ──
 const variablesEntries = computed<[string, unknown][]>(() => {
@@ -846,7 +825,6 @@ watch(() => props.visible, async (v) => {
   togglesLocal.value = {
     analyze_emotion: conv?.analyze_emotion ?? true,
   }
-  mvuDangerousLocal.value = !!((conv?.mvu_capabilities as any)?.dangerous)
   // 三件套绑定快照 — 保存时与 initial 对比，只发起改过的字段
   const snap = {
     preset_id: conv?.preset_id ?? null,

@@ -85,7 +85,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NButton, NIcon, NSpin, NInput, NSwitch, NInputNumber, NModal, NFormItem,
+  NButton, NSpin, NInput, NSwitch, NInputNumber, NModal, NFormItem,
   useMessage,
 } from 'naive-ui'
 import PageShell from '../components/layout/PageShell.vue'

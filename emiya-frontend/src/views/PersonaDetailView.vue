@@ -165,10 +165,9 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  NButton, NIcon, NSpin, NCard, NTag, NDivider, NProgress, NEmpty,
+  NButton, NSpin, NCard, NTag, NDivider, NProgress, NEmpty,
   NCollapse, NCollapseItem, useMessage,
 } from 'naive-ui'
-import { ArrowBack } from '@vicons/ionicons5'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import { fetchPersonaDetail, exportPersonaUrl } from '../api/persona'

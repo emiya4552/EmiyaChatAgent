@@ -123,7 +123,7 @@ def is_available() -> bool:
 
 def _worker_render(template: str, scope: dict, timeout_ms: int):
     """在 worker 线程内执行：懒建 ctx（首次装 lodash + harness）→ 渲染。返回 renderEjs 的 {ok,...}。"""
-    global _ctx, _init_failed
+    global _ctx
     if _ctx is None:
         ctx = MiniRacer()
         ctx.eval(_VENDOR_LODASH.read_text(encoding="utf-8"))  # 装真 lodash（_）

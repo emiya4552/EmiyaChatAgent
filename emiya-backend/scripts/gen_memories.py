@@ -19,14 +19,12 @@ import json
 import logging
 import os
 import sys
-from uuid import UUID
 
 import httpx
 
 # 确保项目根在 path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from app.config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -228,7 +226,6 @@ async def send_message(
 ) -> str:
     """发送消息并收集 SSE 回复，返回 AI 回复文本。支持超时重试。"""
     headers = {"Authorization": f"Bearer {token}"}
-    last_error = None
 
     for attempt in range(1, max_retries + 1):
         try:
@@ -270,7 +267,6 @@ async def send_message(
             return full_reply
 
         except (httpx.ReadTimeout, httpx.RemoteProtocolError) as e:
-            last_error = e
             if attempt < max_retries:
                 wait = 2 ** attempt  # 指数退避: 2s, 4s, 8s
                 logger.warning(f"  [超时重试 {attempt}/{max_retries}] 等待 {wait}s...")

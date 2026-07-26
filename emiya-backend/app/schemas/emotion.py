@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """情绪分析相关的 Pydantic 模型。"""
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class EmotionRecordResponse(BaseModel):
