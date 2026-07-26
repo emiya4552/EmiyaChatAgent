@@ -236,6 +236,11 @@
         </n-tab-pane>
 
         <!-- ───── Tab: 记忆 / 预算（ADR-4）───── -->
+        <!-- ───── Tab: 模型与接口（ADR-7）───── -->
+        <n-tab-pane name="llm" tab="模型与接口">
+          <LlmProviderSettings />
+        </n-tab-pane>
+
         <n-tab-pane name="advanced" tab="记忆 / 预算">
           <div class="section">
             <n-form-item label="记忆系统">
@@ -495,6 +500,7 @@ import {
   revokeUserSession,
 } from '../api/user'
 import { avatarColor } from '../utils/avatar'
+import LlmProviderSettings from '../components/settings/LlmProviderSettings.vue'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import type { UserSession } from '../types'
@@ -507,7 +513,7 @@ const dialog = useDialog()
 
 // 分区由顶部账户副导航经 ?tab= 驱动;本页内部 n-tabs 的标签栏已隐藏(见样式),
 // 只用它切换面板内容,active 分区跟随 URL query。
-const SETTINGS_TABS = ['profile', 'display', 'advanced', 'security', 'sessions', 'danger']
+const SETTINGS_TABS = ['profile', 'display', 'llm', 'advanced', 'security', 'sessions', 'danger']
 const activeTab = computed(() => {
   const t = route.query.tab
   return typeof t === 'string' && SETTINGS_TABS.includes(t) ? t : 'profile'

@@ -6,11 +6,29 @@ from pydantic_settings import BaseSettings
 class Settings(BaseSettings):
     """应用配置，从 .env 文件和环境变量加载。"""
 
-    # === DeepSeek API 配置 ===
+    # === 全局兜底 LLM 配置（用户未配置任何 profile 时生效）===
+    # 用户级多供应商配置见 ADR-7 / `app/services/llm/`；这里是「没配过」时的回退层，
+    # 保证存量部署与新用户开箱即用。历史名字沿用 DEEPSEEK_*，实际可指向任何
+    # OpenAI 兼容端点。
     DEEPSEEK_API_KEY: str
-    DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1" 
-    DEEPSEEK_MODEL: str         
+    DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
+    DEEPSEEK_MODEL: str
     DEEPSEEK_TIMEOUT: float = 60.0
+
+    # === 用户自定义 LLM 供应商（ADR-7）===
+    # API Key 落库前的对称加密密钥。留空 → 从 JWT_SECRET_KEY 派生（开发零配置）；
+    # 生产建议显式设置，详见 app/services/llm/crypto.py。
+    LLM_SECRET_KEY: str | None = None
+    # 开发用：允许 base_url 走 http + 本地回环（接本地 Ollama / vLLM 兼容端点）。
+    # 默认关——开启等于放宽 SSRF 防线，见 app/services/llm/urls.py。
+    LLM_ALLOW_LOCAL_BASE_URL: bool = False
+    # 用户可配置的超时区间（秒），防止填 0 或填一个把 worker 占满的巨值。
+    LLM_TIMEOUT_MIN: float = 5.0
+    LLM_TIMEOUT_MAX: float = 300.0
+    # 单用户 profile 数量上限（防止无限刷行）。
+    LLM_MAX_PROFILES_PER_USER: int = 20
+    # 连通性测试的独立超时（秒）：测试要「快速给结论」，不跟着业务超时一起等。
+    LLM_TEST_TIMEOUT: float = 30.0
 
     # === 上下文管理 ===
     WINDOW_SIZE: int = 40  # 滑动窗口大小：最近 N 条消息（20 轮）

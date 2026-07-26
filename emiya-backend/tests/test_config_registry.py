@@ -18,6 +18,7 @@ from app.services.output_contracts.types import VisibleOutputContract, SectionCo
 # ── 前后端对照快照：{key: (group, advanced, inheritable, has_system_default)} ──
 # 这是 chat_config 对话覆盖层的重叠契约，前端 configSchema.ts 必须逐项镜像。
 EXPECTED_SCHEMA = {
+    "llm_profile_id": ("llm", False, True, False),
     "temperature": ("sampling", False, False, True),
     "top_p": ("sampling", True, False, False),
     "top_k": ("sampling", True, False, False),
@@ -52,9 +53,9 @@ def test_schema_snapshot_matches_registry():
     )
 
 
-def test_allowed_keys_is_nineteen():
+def test_allowed_keys_matches_snapshot():
     keys = reg.chat_config_allowed_keys()
-    assert len(keys) == 19
+    assert len(keys) == 20
     assert keys == frozenset(EXPECTED_SCHEMA)
 
 

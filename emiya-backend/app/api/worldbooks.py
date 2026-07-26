@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user
+from app.api.deps import bind_account_llm_config
 from app.database import get_db
 from app.models.user import User
 from app.models.worldbook import Worldbook
@@ -21,6 +22,7 @@ from app.schemas.worldbook import (
     WorldbookResponse,
     WorldbookUpdateRequest,
 )
+from app.services.llm.types import LlmConfig
 from app.services.output_contracts.sections import CANONICAL_SECTIONS
 from app.services.output_contracts.attachment import (
     attachment_is_stale,
@@ -122,6 +124,7 @@ async def create_new_worldbook(
     data: WorldbookCreateRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    _llm: LlmConfig = Depends(bind_account_llm_config),
 ):
     wb = await wb_service.create_worldbook(
         db,
@@ -145,6 +148,7 @@ async def update_existing_worldbook(
     data: WorldbookUpdateRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    _llm: LlmConfig = Depends(bind_account_llm_config),
 ):
     update_data = data.model_dump(exclude_none=True)
     # Pydantic 嵌套：entries 序列化成 dict 列表
@@ -176,6 +180,7 @@ async def detect_entry_output_contract(
     entry_uid: int,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    _llm: LlmConfig = Depends(bind_account_llm_config),
 ):
     """用户主动对单条世界书 entry 执行 AI 输出契约识别。"""
     wb = await wb_service.detect_worldbook_entry_output_contract(
@@ -281,6 +286,7 @@ async def import_worldbook(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    _llm: LlmConfig = Depends(bind_account_llm_config),
 ):
     """导入 ST native 格式的 .json 文件。"""
     content = await file.read()

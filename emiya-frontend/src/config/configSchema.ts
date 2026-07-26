@@ -46,6 +46,7 @@ export interface ConfigGroup {
 
 /** 分组 id 常量（与后端 config_registry.Group 的 id 对齐）。 */
 export const GROUP = {
+  LLM: 'llm',
   SAMPLING: 'sampling',
   TOKEN_BUDGET: 'token_budget',
   WORLDBOOK: 'worldbook',
@@ -60,6 +61,7 @@ export const GROUP = {
 } as const
 
 export const CONFIG_GROUPS: Record<string, ConfigGroup> = {
+  [GROUP.LLM]: { id: GROUP.LLM, label: '模型与接口' },
   [GROUP.SAMPLING]: { id: GROUP.SAMPLING, label: '采样参数' },
   [GROUP.TOKEN_BUDGET]: { id: GROUP.TOKEN_BUDGET, label: 'Token 预算' },
   [GROUP.WORLDBOOK]: { id: GROUP.WORLDBOOK, label: '世界书注入' },
@@ -90,6 +92,8 @@ export interface ChatConfigMeta {
  * **必须与后端 config_registry.CHAT_CONFIG_ITEMS 逐项一致**（见文件头）。
  */
 export const CHAT_CONFIG_META: ChatConfigMeta[] = [
+  // LLM 接入（ADR-7）：会话选用哪条 llm_profile；null=继承账户默认
+  { key: 'llm_profile_id', group: GROUP.LLM, advanced: false, inheritable: true },
   // 采样（temperature 为主控件，其余高级）
   { key: 'temperature', group: GROUP.SAMPLING, advanced: false, inheritable: false },
   { key: 'top_p', group: GROUP.SAMPLING, advanced: true, inheritable: false },

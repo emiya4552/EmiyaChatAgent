@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user
+from app.api.deps import bind_account_llm_config
 from app.database import get_db
 from app.models.persona import Persona
 from app.models.user import User
@@ -17,6 +18,7 @@ from app.schemas.persona import (
     PersonaUpdateRequest,
 )
 from app.services import persona_service
+from app.services.llm.types import LlmConfig
 from app.services.mvu_runtime import analyze_card_compatibility
 from app.utils.exceptions import AppException, ForbiddenException, NotFoundException
 from app.utils.security import decode_access_token
@@ -369,6 +371,8 @@ async def import_confirm(
     avatar_file: UploadFile | None = File(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    # 内嵌 character_book 会走输出契约 LLM 识别 → 需要绑定用户的 LLM 配置。
+    _llm: LlmConfig = Depends(bind_account_llm_config),
 ):
     """确认导入，写入数据库。"""
     from app.services.persona_import_service import CardParser

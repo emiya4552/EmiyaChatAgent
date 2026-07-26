@@ -20,7 +20,7 @@ from app.services.mvu_runtime.opening import (
     merge_initial_state_for_opening,
     process_opening_message,
 )
-from app.utils.exceptions import ForbiddenException, NotFoundException
+from app.utils.exceptions import AppException, ForbiddenException, NotFoundException
 
 logger = logging.getLogger(__name__)
 
@@ -381,6 +381,32 @@ async def apply_preset_to_conversation(
     return result.unique().scalar_one()
 
 
+async def _validate_llm_profile_override(
+    db: AsyncSession, user_id: UUID, chat_config: dict
+) -> None:
+    """会话级 LLM 覆盖（ADR-7）落库前校验：必须是 UUID，且属于当前用户。
+
+    这里**必须硬报错**而不是静默丢弃——用户在会话设置里选了「用 Claude 那条」，
+    结果悄悄没存上、继续用默认模型，是最难排查的一类问题。
+    空串 / None 表示「清空覆盖、回退账户默认」，是合法输入。
+    """
+    from app.services.llm.resolver import CHAT_CONFIG_PROFILE_KEY, get_profile
+
+    if CHAT_CONFIG_PROFILE_KEY not in chat_config:
+        return
+    raw = chat_config.get(CHAT_CONFIG_PROFILE_KEY)
+    if raw in (None, ""):
+        chat_config[CHAT_CONFIG_PROFILE_KEY] = None
+        return
+    try:
+        profile_id = UUID(str(raw))
+    except (ValueError, TypeError, AttributeError):
+        raise AppException("会话指定的模型配置 id 非法", status_code=400)
+    if await get_profile(db, user_id, profile_id) is None:
+        raise AppException("会话指定的模型配置不存在", status_code=400)
+    chat_config[CHAT_CONFIG_PROFILE_KEY] = str(profile_id)
+
+
 async def update_conversation_config(
     db: AsyncSession, conversation_id: UUID, chat_config: dict, user_id: UUID
 ) -> Conversation | None:
@@ -398,6 +424,7 @@ async def update_conversation_config(
             "[核心] 对话 %s 的 chat_config 含未登记键，已丢弃：%s",
             conversation_id, ", ".join(sorted(dropped)),
         )
+    await _validate_llm_profile_override(db, user_id, clean_config)
     conv.chat_config = clean_config
     db.add(conv)
     await db.commit()

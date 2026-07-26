@@ -17,6 +17,9 @@ from app.services.langgraph.nodes import (
     node_post_process,
 )
 from app.services.langgraph.state import ChatState
+from app.services.llm.context import bind_llm_config, reset_llm_config
+from app.services.llm.resolver import resolve_llm_config
+from app.services.llm.types import LlmConfig
 from app.services.llm_service import call_deepseek_stream
 from app.services.output_contracts import (
     build_contract_sse,
@@ -29,6 +32,7 @@ from app.services.output_contracts import (
 )
 from app.services.prompt_renderer import DEFAULT_TEMPLATE_BLOCKS
 from app.services.token_budget import resolve_reply_max_tokens
+from app.utils.exceptions import AppException
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +75,13 @@ async def process_chat(
 ) -> AsyncGenerator[str, None]:
     """处理一次聊天，yield SSE 事件字符串。
 
-    内部使用 LangGraph State Graph 编排执行流程。
+    本函数只做两件事：验证对话所有权、把本轮生效的 LLM 配置绑进 ContextVar，
+    然后把活交给 `_process_chat_inner`。
+
+    绑定放在这一层是因为**整条聊天链路**都要用同一份配置：主回复流式、情绪、摘要、
+    记忆抽取、输出契约修复、MVU update pass 全都通过 `llm_service` 读 ContextVar
+    （ADR-7 决策 5）。`asyncio.create_task` 会复制 Context，所以 `_spawn_background`
+    派发的后台摘要 / 记忆抽取任务也继承同一份配置。
     """
     # 1. 验证对话所有权
     result = await db.execute(
@@ -82,6 +92,33 @@ async def process_chat(
     if conversation is None:
         logger.warning(f"用户 {user_id} 尝试访问不存在的对话 {conversation_id}")
         return
+
+    # 1.5 解析本轮生效的 LLM 配置：对话 chat_config.llm_profile_id > 账户默认 > 全局 env。
+    llm_cfg = await resolve_llm_config(db, user_id, conversation.chat_config)
+    logger.info("[核心] 本轮 LLM 配置 conv=%s %s", conversation_id, llm_cfg.describe())
+    token = bind_llm_config(llm_cfg)
+    try:
+        async for event in _process_chat_inner(
+            db, conversation, user_id, content, reply_length, llm_cfg
+        ):
+            yield event
+    finally:
+        reset_llm_config(token)
+
+
+async def _process_chat_inner(
+    db: AsyncSession,
+    conversation: Conversation,
+    user_id: UUID,
+    content: str,
+    reply_length: str,
+    llm_cfg: LlmConfig,
+) -> AsyncGenerator[str, None]:
+    """聊天主流程，内部使用 LangGraph State Graph 编排执行。
+
+    调用前提：`process_chat` 已校验所有权并绑好 LLM 配置作用域。
+    """
+    conversation_id = conversation.id
 
     # 2. 保存用户消息
     user_msg = Message(
@@ -284,15 +321,27 @@ async def process_chat(
         yield f"event: contract_stage\ndata: {json.dumps(_stage_evt, ensure_ascii=False)}\n\n"
         await _broadcast(conversation_id, "contract_stage", _stage_evt)
 
-    # max_tokens：预设 openai_max_tokens 优先，否则按 reply_length 映射
+    # 采样参数三层解析（ADR-7 决策 3）：对话 chat_config > profile 采样默认 > 全局 settings。
+    # 只作用于主回复；情绪 / 摘要 / 记忆 / 契约等内部调用保留各自的任务专用温度。
+    def _sampling(key: str, profile_value, global_value=None):
+        if chat_config.get(key) is not None:
+            return chat_config[key]
+        if profile_value is not None:
+            return profile_value
+        return global_value
+
+    # max_tokens：对话 openai_max_tokens 优先，其次 profile 上限，最后按 reply_length 映射
+    budget_config = chat_config
+    if chat_config.get("openai_max_tokens") in (None, "") and llm_cfg.max_tokens is not None:
+        budget_config = {**chat_config, "openai_max_tokens": llm_cfg.max_tokens}
     dynamic_max_tokens = resolve_reply_max_tokens(
-        chat_config,
+        budget_config,
         final_state.get("reply_length", "medium"),
     )
-    llm_temperature = chat_config.get("temperature", settings.CHAT_TEMPERATURE)
-    llm_top_p = chat_config.get("top_p")
-    llm_frequency_penalty = chat_config.get("frequency_penalty")
-    llm_presence_penalty = chat_config.get("presence_penalty")
+    llm_temperature = _sampling("temperature", llm_cfg.temperature, settings.CHAT_TEMPERATURE)
+    llm_top_p = _sampling("top_p", llm_cfg.top_p)
+    llm_frequency_penalty = _sampling("frequency_penalty", llm_cfg.frequency_penalty)
+    llm_presence_penalty = _sampling("presence_penalty", llm_cfg.presence_penalty)
 
     # ADR-0022：MVU 更新策略元数据（仅供日志/诊断）。mode 由本轮 divert 标志决定：
     # double_ai（回复后独立 pass）或 inline（主模型内联 <UpdateVariable>，无第二 pass）。
@@ -345,7 +394,10 @@ async def process_chat(
                 partial_message_id = interrupt_result.get("assistant_message_id")
             except Exception:
                 logger.exception("post_process 失败（中断恢复）")
-        error_data: dict = {"error": "生成中断，请稍后重试"}
+        # LLM 侧失败（Key 错 / 模型名不存在 / 限流 / 连不上）带可读中文原因，
+        # 让用户知道该去改配置而不是干等；其余异常保持原有的笼统文案。
+        readable = e.message if isinstance(e, AppException) else "生成中断，请稍后重试"
+        error_data: dict = {"error": readable}
         if partial_message_id:
             error_data["partial_message_id"] = partial_message_id
         yield f"event: error\ndata: {json.dumps(error_data, ensure_ascii=False)}\n\n"
