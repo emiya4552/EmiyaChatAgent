@@ -148,14 +148,14 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NAlert, NButton, NIcon, NSpin, NCard, NFormItem, NInput, NInputNumber,
+  NAlert, NButton, NSpin, NCard, NFormItem, NInput,
   NSelect, NSwitch, NTag, NDropdown, useMessage,
 } from 'naive-ui'
-import { ArrowBack, ChevronUp, ChevronDown, Close } from '@vicons/ionicons5'
+import { ChevronUp, ChevronDown, Close } from '@vicons/ionicons5'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import { fetchTemplate, createTemplate, updateTemplate, fetchDefaultPreview } from '../api/template'
-import type { PromptBlock, TemplateDetail } from '../types'
+import type { PromptBlock } from '../types'
 
 const route = useRoute()
 const router = useRouter()

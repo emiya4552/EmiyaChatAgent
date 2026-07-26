@@ -1,11 +1,9 @@
 # -*- coding: utf-8 -*-
 """ORM 基类，所有模型继承自此基类。"""
-import uuid
 from datetime import datetime
 
 from sqlalchemy import DateTime, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy.dialects.postgresql import UUID
 
 
 class Base(DeclarativeBase):

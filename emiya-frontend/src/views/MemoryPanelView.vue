@@ -108,8 +108,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { NButton, NCheckbox, NIcon, NSelect, NSpin, NEmpty, NTag, NPopconfirm, NPagination, useMessage } from 'naive-ui'
-import { ArrowBack } from '@vicons/ionicons5'
+import { NButton, NCheckbox, NSelect, NSpin, NEmpty, NTag, NPopconfirm, NPagination, useMessage } from 'naive-ui'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import { fetchMemories, deleteMemory, clearAllMemories } from '../api/memory'

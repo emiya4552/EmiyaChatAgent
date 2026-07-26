@@ -11,7 +11,6 @@ from app.database import get_db
 from app.models.user import User
 from app.schemas.memory import MemoryListResponse, MemoryResponse, MemoryUpdateRequest
 from app.services.memory import service as memory_service
-from app.utils.exceptions import AppException
 
 logger = logging.getLogger(__name__)
 

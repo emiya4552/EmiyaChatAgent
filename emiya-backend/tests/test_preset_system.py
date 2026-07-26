@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """预设系统测试：MacroEngine → RegexProcessor → PresetInjector。"""
 import re
-import pytest
 from app.services.macro_engine import MacroEngine
 from app.services.regex_processor import RegexProcessor, parse_js_regex
 from app.services.preset_injector import PresetInjector

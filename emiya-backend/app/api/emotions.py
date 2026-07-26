@@ -19,7 +19,6 @@ from app.api.auth import get_current_user
 from app.database import get_db
 from app.models.conversation import Conversation
 from app.models.emotion_record import EmotionRecord
-from app.models.message import Message
 from app.models.persona import Persona
 from app.models.user import User
 from app.schemas.emotion import EmotionRecordResponse, MoodStateResponse

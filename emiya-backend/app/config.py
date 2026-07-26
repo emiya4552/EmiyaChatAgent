@@ -36,9 +36,6 @@ class Settings(BaseSettings):
 
     # === LLM 参数 — 聊天 ===
     CHAT_TEMPERATURE: float = 0.7
-    # 默认输出 token 上限（chat_config.openai_max_tokens 缺省时回退到此）。
-    # 超出由 LLM 端强制截断。
-    CHAT_MAX_TOKENS: int = 20000
 
     # === LLM 参数 — 情感感知（情绪+好感度合并调用，ADR-0019） ===
     EMOTION_TEMPERATURE: float = 0.1

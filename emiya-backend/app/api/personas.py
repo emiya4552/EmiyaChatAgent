@@ -552,7 +552,6 @@ async def export_persona(
     """导出角色卡为 PNG 或 JSON。仅自己拥有的或系统模板可导出。"""
     from uuid import UUID
     from app.services.persona_import_service import prepare_export_data, build_export_png
-    import httpx
 
     persona = await persona_service.get_persona_by_id(db, UUID(persona_id))
     if persona is None:
@@ -599,12 +598,6 @@ def _generate_placeholder_png() -> bytes:
         raw += b'\x00'  # filter byte
         raw += b'\x7c\x5c\xfc' * width  # purple-ish
 
-    def _chunk(ctype, data):
-        c = _st.pack('>I', len(data)) + ctype + data
-        crc = sum(ord(chr(b)) if isinstance(b, int) else b for b in c) & 0xFFFFFFFF  # simplified
-        return c
-
-    # Use proper CRC
     from app.services.persona_import_service import _png_crc32
 
     def _c(ctype, data):

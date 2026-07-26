@@ -1,12 +1,10 @@
 # -*- coding: utf-8 -*-
 """LangGraph 聊天流水线 — 各节点实现。"""
 import asyncio as _asyncio
-import json
 import logging
 from uuid import UUID
 
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import AsyncSessionLocal
@@ -15,7 +13,6 @@ from app.models.emotion_record import EmotionRecord
 from app.models.memory import Memory
 from app.models.message import Message
 from app.models.persona import Persona
-from app.models.relationship import Relationship, RELATIONSHIP_LEVELS
 from app.models.user import User
 from app.services.context_service import update_summary
 from app.services.ejs_engine import EJSEngine
@@ -44,7 +41,6 @@ from app.services.emotion_service import (
 from app.services.memory.chroma_client import search_memories
 from app.services.memory.extraction import rewrite_query_for_retrieval
 from app.services.relationship_service import (
-    MILESTONE_DEFINITIONS,
     assess_relationship,
     detect_milestones,
     get_or_create_relationship,

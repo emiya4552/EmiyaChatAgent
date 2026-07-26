@@ -66,9 +66,8 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  NButton, NButtonGroup, NIcon, NSpin, NSelect, NTooltip, useMessage,
+  NButton, NButtonGroup, NSpin, NSelect, NTooltip, useMessage,
 } from 'naive-ui'
-import { ArrowBack } from '@vicons/ionicons5'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import {

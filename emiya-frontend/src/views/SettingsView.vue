@@ -235,12 +235,12 @@
           </div>
         </n-tab-pane>
 
-        <!-- ───── Tab: 记忆 / 预算（ADR-4）───── -->
         <!-- ───── Tab: 模型与接口（ADR-7）───── -->
         <n-tab-pane name="llm" tab="模型与接口">
           <LlmProviderSettings />
         </n-tab-pane>
 
+        <!-- ───── Tab: 记忆 / 预算（ADR-4）───── -->
         <n-tab-pane name="advanced" tab="记忆 / 预算">
           <div class="section">
             <n-form-item label="记忆系统">
@@ -476,7 +476,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
-  NButton, NCollapse, NCollapseItem, NDivider, NForm, NFormItem, NIcon, NInput,
+  NButton, NCollapse, NCollapseItem, NDivider, NForm, NFormItem, NInput,
   NInputNumber, NSelect, NSwitch, NTabPane, NTag, NTabs, NUpload, useDialog, useMessage,
 } from 'naive-ui'
 import {
@@ -488,7 +488,6 @@ import {
   isHtmlIframeRenderEnabled, setHtmlIframeRenderEnabled,
 } from '../composables/useHtmlIframeRender'
 import type { UploadCustomRequestOptions } from 'naive-ui'
-import { ArrowBackOutline } from '@vicons/ionicons5'
 import { useAuthStore } from '../stores/auth'
 import {
   uploadAvatar,

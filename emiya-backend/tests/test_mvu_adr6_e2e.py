@@ -81,7 +81,6 @@ def test_adr6_real_lireng_round_applies_and_validates():
     assert ll["心里话"] == "（还想…再尝一口…）"
     assert diag["applied"] == 4
     assert diag["dropped"] == []
-    print("\n[ADR-0006 E2E] 应用后 伶伶 =", ll, "\n诊断 =", diag)
 
 
 def test_double_ai_tool_builder_keeps_update_rules_in_description():

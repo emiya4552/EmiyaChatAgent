@@ -20,12 +20,6 @@ use([HeatmapChart, TooltipComponent, GridComponent, VisualMapComponent, Calendar
 
 const props = defineProps<{ data: EmotionCalendarItem[]; month: string }>()
 
-const COLORS: Record<string, string> = {
-  '开心': '#52c41a', '兴奋': '#faad14', '感动': '#eb2f96',
-  '平静': '#1890ff', '困惑': '#722ed1', '焦虑': '#fa8c16',
-  '思念': '#69c0ff', '低落': '#8c8c8c', '疲惫': '#a0a0a0', '愤怒': '#f5222d',
-}
-
 const option = computed(() => {
   const range = [props.month + '-01', props.month + '-31']
   const chartData = props.data

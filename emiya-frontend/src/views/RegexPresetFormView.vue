@@ -93,7 +93,7 @@
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NIcon, NInput, NSwitch, NEmpty, NPopover, useMessage } from 'naive-ui'
-import { ArrowBack, TrashOutline, HelpCircleOutline } from '@vicons/ionicons5'
+import { TrashOutline, HelpCircleOutline } from '@vicons/ionicons5'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
 import { fetchRegexPresetDetail, createRegexPreset, updateRegexPreset } from '../api/regexPreset'

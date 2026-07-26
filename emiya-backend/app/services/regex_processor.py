@@ -15,7 +15,6 @@ JS ↔ Python 正则兼容层（详见 ADR-0015 / 0016）：
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 import regex
 

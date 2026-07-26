@@ -16,7 +16,6 @@ import uuid
 
 import httpx
 import pytest
-from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
 from app.models.llm_profile import LlmProfile

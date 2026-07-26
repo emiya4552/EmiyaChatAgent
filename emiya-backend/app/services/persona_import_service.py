@@ -5,7 +5,6 @@ import io
 import json
 import re
 import struct
-from datetime import datetime
 
 # 从 creator_notes 抽 <style>...</style> 块（兜底路径，详见 docs/adr/0008）
 _STYLE_BLOCK_RE = re.compile(
@@ -277,7 +276,6 @@ def _write_png_with_card(image_bytes: bytes, b64_data: str) -> bytes:
     if stream.read(8) != b'\x89PNG\r\n\x1a\n':
         raise ValueError("不是有效的 PNG 底图")
 
-    chunks_before_idat: list[tuple[bytes, bytes]] = []
     chunks_after: list[tuple[bytes, bytes]] = []
     header_chunks: list[tuple[bytes, bytes]] = []
     seen_idat = False
@@ -290,7 +288,8 @@ def _write_png_with_card(image_bytes: bytes, b64_data: str) -> bytes:
         length = struct.unpack('>I', header[:4])[0]
         ctype = header[4:8]
         data = stream.read(length) if length > 0 else b''
-        crc = stream.read(4)
+        # 必须读掉这 4 字节 CRC 以推进流指针到下一个 chunk 头，值本身不用（重写时重算）。
+        crc = stream.read(4)  # noqa: F841
 
         if ctype == b'IEND':
             chunks_after.append((b'IEND', b''))

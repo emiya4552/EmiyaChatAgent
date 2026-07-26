@@ -686,8 +686,6 @@ async def test_run_update_pass_empty_reply_is_noop(monkeypatch):
 
 # ─── ADR-0006：宽容解析裸 JSONPatch 数组 + tool 引导 ───
 
-from app.services.message_pipeline import _apply_update_variable_to_scope  # noqa: E402
-
 
 def test_bare_jsonpatch_array_without_jsonpatch_tag_is_applied():
     # 复现日志：模型丢了 <JSONPatch> 标签，<Analysis> 后直接裸写数组

@@ -2,7 +2,7 @@
 """记忆管理业务逻辑 — CRUD + 查询。"""
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.memory import Memory

@@ -328,7 +328,7 @@ async def deduplicate_and_save(
                     # 高度相似且不矛盾 → 几乎相同的记忆，跳过
                     logger.debug(f"跳过近乎重复的记忆: {mem.content[:40]}...")
                     continue
-                # else: 相似但不矛盾（0.75~0.95）→ 互补信息，不跳过，正常保存
+                # else: 相似但不矛盾（0.75~0.95）→ 互补信息，不跳过，正常保存  # noqa: ERA001
 
         # 3. scope 固定为 conversation:{id}
         scope_value = f"conversation:{conversation_id}" if conversation_id else "conversation:unknown"
