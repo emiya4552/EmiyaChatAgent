@@ -51,6 +51,24 @@
         </div>
       </n-collapse-item>
 
+      <n-collapse-item title="模型与接口" name="llm">
+        <div class="params-grid">
+          <n-form-item label="本对话使用" label-placement="left">
+            <n-select
+              v-model:value="llmProfileControl"
+              :options="llmProfileOptions"
+              :loading="loadingLlmProfiles"
+              style="width: 100%"
+            />
+          </n-form-item>
+          <p class="hint">
+            默认继承账户设置（{{ accountDefaultLlmLabel }}）。
+            改这里只影响本对话，其余对话不受影响。
+            要新增 / 修改接口配置，去「账户设置 → 模型与接口」。
+          </p>
+        </div>
+      </n-collapse-item>
+
       <n-collapse-item title="采样参数" name="sampling">
         <div class="params-grid">
           <n-form-item label="Temperature" label-placement="left">
@@ -397,12 +415,13 @@ import {
 import {
   fetchWorldbooks, updateConversationWorldbooks, updateConversationAuthorNote,
 } from '../../api/worldbook'
+import { fetchLlmProfiles } from '../../api/llm'
 import { fetchPresets } from '../../api/preset'
 import { fetchTemplates } from '../../api/template'
 import { fetchRegexPresets } from '../../api/regexPreset'
 import type {
   ChatConfig, WorldbookListItem, PresetInfo, TemplateListItem, RegexPresetInfo,
-  MvuUpdateInfo, TokenBudgetReport, OutputContractDiag,
+  MvuUpdateInfo, TokenBudgetReport, OutputContractDiag, LlmProfile,
 } from '../../types'
 import {
   enumFromInherit, enumToInherit, boolFromInherit, boolToInherit, INHERIT_BOOL_OPTIONS,
@@ -424,6 +443,31 @@ const currentConv = computed(() =>
 )
 
 const localConfig = ref<ChatConfig>({})
+
+// ── 会话级 LLM 覆盖（ADR-7）──
+// 'inherit' 是 UI 哨兵；存库时经 cleanConfig 抹成「键不存在」= 继承账户默认。
+const llmProfiles = ref<LlmProfile[]>([])
+const loadingLlmProfiles = ref(false)
+
+const llmProfileControl = computed<string>({
+  get: () => localConfig.value.llm_profile_id ?? 'inherit',
+  set: (v: string) => {
+    localConfig.value.llm_profile_id = v === 'inherit' ? null : v
+  },
+})
+
+const accountDefaultLlmLabel = computed(() => {
+  const def = llmProfiles.value.find(p => p.is_default)
+  return def ? `${def.name} · ${def.model}` : '服务端默认配置'
+})
+
+const llmProfileOptions = computed(() => [
+  { label: `继承账户默认（${accountDefaultLlmLabel.value}）`, value: 'inherit' },
+  ...llmProfiles.value.map(p => ({
+    label: `${p.name} · ${p.model}${p.has_key ? '' : '（未填 Key）'}`,
+    value: p.id,
+  })),
+])
 const boundIds = ref<string[]>([])
 const wbList = ref<WorldbookListItem[]>([])
 const loadingWb = ref(false)
@@ -811,6 +855,17 @@ watch(() => props.visible, async (v) => {
   }
   bindingsLocal.value = { ...snap }
   bindingsInitial.value = { ...snap }
+  // 懒加载 LLM 配置列表（会话级覆盖的下拉项）
+  if (!llmProfiles.value.length) {
+    loadingLlmProfiles.value = true
+    try {
+      llmProfiles.value = await fetchLlmProfiles()
+    } catch {
+      message.error('加载模型配置列表失败')
+    } finally {
+      loadingLlmProfiles.value = false
+    }
+  }
   // 懒加载世界书列表
   if (!wbList.value.length) {
     loadingWb.value = true

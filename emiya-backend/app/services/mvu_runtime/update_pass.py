@@ -114,7 +114,9 @@ async def run_update_pass(
             messages=messages,
             tools=[tool],
             tool_choice=tool_choice,
-            model=settings.MVU_UPDATE_MODEL or settings.DEEPSEEK_MODEL,
+            # None = 用本轮生效 LLM 配置里的模型（ADR-7）。MVU_UPDATE_MODEL 是
+            # 「更新 pass 专用模型」的可选覆盖，留空就跟主模型走。
+            model=settings.MVU_UPDATE_MODEL or None,
             temperature=settings.MVU_UPDATE_TEMPERATURE,
             max_tokens=settings.MVU_UPDATE_MAX_TOKENS,
         )

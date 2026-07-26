@@ -87,6 +87,7 @@ const subNav = computed<SubItem[]>(() => {
       return [
         { label: '资料', to: '/settings?tab=profile', tab: 'profile' },
         { label: '显示偏好', to: '/settings?tab=display', tab: 'display' },
+        { label: '模型与接口', to: '/settings?tab=llm', tab: 'llm' },
         { label: '记忆 / 预算', to: '/settings?tab=advanced', tab: 'advanced' },
         { label: '安全', to: '/settings?tab=security', tab: 'security' },
         { label: '登录设备', to: '/settings?tab=sessions', tab: 'sessions' },

@@ -3,6 +3,7 @@
 from app.models.base import Base
 from app.models.conversation import Conversation
 from app.models.emotion_record import EmotionRecord
+from app.models.llm_profile import LlmProfile
 from app.models.memory import Memory
 from app.models.message import Message
 from app.models.password_reset_token import PasswordResetToken
@@ -19,6 +20,7 @@ __all__ = [
     "Base",
     "Conversation",
     "EmotionRecord",
+    "LlmProfile",
     "Memory",
     "Message",
     "PasswordResetToken",

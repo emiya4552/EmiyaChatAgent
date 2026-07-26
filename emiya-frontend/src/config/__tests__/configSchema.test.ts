@@ -8,6 +8,7 @@ import {
 // 与后端 tests/test_config_registry.py::EXPECTED_SCHEMA 的前三项（group/advanced/
 // inheritable）逐项一致。改这里务必同步后端 registry + 那份快照。
 const EXPECTED_SNAPSHOT: Record<string, [string, boolean, boolean]> = {
+  llm_profile_id: [GROUP.LLM, false, true],
   temperature: [GROUP.SAMPLING, false, false],
   top_p: [GROUP.SAMPLING, true, false],
   top_k: [GROUP.SAMPLING, true, false],
@@ -30,19 +31,21 @@ const EXPECTED_SNAPSHOT: Record<string, [string, boolean, boolean]> = {
 }
 
 describe('configSchema chat_config metadata', () => {
-  it('matches the 19-key backend snapshot', () => {
+  it('matches the 20-key backend snapshot', () => {
     expect(chatConfigSnapshot()).toEqual(EXPECTED_SNAPSHOT)
   })
 
   it('has no duplicate keys', () => {
     const keys = CHAT_CONFIG_META.map(m => m.key)
     expect(keys.length).toBe(new Set(keys).size)
-    expect(keys.length).toBe(19)
+    expect(keys.length).toBe(20)
   })
 
-  it('marks all and only output_contract_exec items inheritable', () => {
+  it('marks exactly the inheritable groups inheritable', () => {
+    // 可继承 = 「null 表示继承上层」的项：输出契约执行组 + LLM 接入（ADR-7）。
+    const inheritableGroups = new Set<string>([GROUP.OUTPUT_CONTRACT_EXEC, GROUP.LLM])
     for (const m of CHAT_CONFIG_META) {
-      expect(m.inheritable).toBe(m.group === GROUP.OUTPUT_CONTRACT_EXEC)
+      expect(m.inheritable).toBe(inheritableGroups.has(m.group))
     }
   })
 })

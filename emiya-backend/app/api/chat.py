@@ -6,10 +6,9 @@ import uuid
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user
-from app.database import get_db
+from app.database import AsyncSessionLocal
 from app.models.user import User
 from app.schemas.chat import ChatMessageRequest
 from app.services.chat_service import process_chat
@@ -47,23 +46,28 @@ async def chat_stream(
     conversation_id: uuid.UUID,
     request: ChatMessageRequest,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
 ):
     """SSE 流式聊天端点。
 
     process_chat 自己 yield 所有 SSE 事件（含 emotion / message_delta /
     message_done / affinity_update / error 等），本端点只做透传 + 异常包装。
+
+    **session 由 generate() 自己持有，不能用 `Depends(get_db)`**：FastAPI ≥0.106 起
+    带 yield 的依赖在**响应体发送之前**就退出，请求级 session 会在流式生成开始前被 close，
+    process_chat 里再用它会隐式重新 checkout 一条连接且永不归还 —— 每次聊天泄漏一条 PG
+    连接（`idle in transaction`，最终由 GC 报 non-checked-in connection 并拖垮连接池）。
     """
     async def generate():
-        try:
-            async for sse_event in process_chat(
-                db, conversation_id, current_user.id, request.content,
-                reply_length=request.reply_length or "medium",
-            ):
-                yield sse_event
-        except Exception as e:
-            logger.error(f"流式对话异常: {e}", exc_info=True)
-            yield f"event: error\ndata: {json.dumps({'error': '回复生成失败，请稍后重试'}, ensure_ascii=False)}\n\n"
+        async with AsyncSessionLocal() as db:
+            try:
+                async for sse_event in process_chat(
+                    db, conversation_id, current_user.id, request.content,
+                    reply_length=request.reply_length or "medium",
+                ):
+                    yield sse_event
+            except Exception as e:
+                logger.error(f"流式对话异常: {e}", exc_info=True)
+                yield f"event: error\ndata: {json.dumps({'error': '回复生成失败，请稍后重试'}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         generate(),

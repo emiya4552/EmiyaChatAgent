@@ -81,6 +81,7 @@ app.mount("/static/avatars", StaticFiles(directory=_avatar_dir), name="avatars")
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.conversations import router as conversations_router
+from app.api.llm_profiles import router as llm_profiles_router
 from app.api.emotions import router as emotions_router
 from app.api.personas import router as personas_router
 from app.api.presets import router as presets_router
@@ -95,6 +96,7 @@ from app.api.worldbooks import router as worldbooks_router
 app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(conversations_router)
+app.include_router(llm_profiles_router)
 app.include_router(emotions_router)
 app.include_router(personas_router)
 app.include_router(presets_router)

@@ -37,6 +37,7 @@ DEFAULT_STRICT_FALLBACK = "repair"
 
 # ── 父分组 id（前端据此渲染折叠区；label 由前端持有，避免中英漂移）──
 class Group:
+    LLM = "llm"                # LLM 接入（ADR-7）：对话级选用哪条 llm_profile
     SAMPLING = "sampling"
     TOKEN_BUDGET = "token_budget"
     WORLDBOOK = "worldbook"
@@ -88,6 +89,10 @@ class ChatConfigItem:
 
 # 对话覆盖层（chat_config）全部合法键。顺序即前端建议渲染顺序。
 CHAT_CONFIG_ITEMS: tuple[ChatConfigItem, ...] = (
+    # ── LLM 接入（ADR-7）──
+    # 值是 llm_profiles.id 的字符串形式；null=继承账户默认 profile（再退全局 env 配置）。
+    # 不设 system_default：账户默认是 DB 里的一行，不是能在这里写死的字面量。
+    ChatConfigItem("llm_profile_id", Group.LLM, False, "str", inheritable=True),
     # ── 采样参数（temperature 为主控件，其余高级）──
     ChatConfigItem("temperature", Group.SAMPLING, False, "float",
                    default_setting="CHAT_TEMPERATURE"),

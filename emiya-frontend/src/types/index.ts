@@ -143,6 +143,82 @@ export interface AccountConfig {
   worldbook_budget_cap?: number
 }
 
+// ─── LLM 接入配置（ADR-7）───
+
+/** 供应商预设：base_url 只是默认值，用户可改成任意 OpenAI 兼容端点。 */
+export interface LlmProviderOption {
+  id: string
+  label: string
+  default_base_url: string
+  supports_tools: boolean
+  supports_prefill: boolean
+  example_models: string[]
+}
+
+/**
+ * 一条 LLM 配置。
+ * **后端响应里没有 api_key 字段**（明文密文都没有）——只有 has_key + masked_key。
+ * 前端任何地方都不要试图回显 Key，输入框永远是「留空 = 不改」的语义。
+ */
+export interface LlmProfile {
+  id: string
+  name: string
+  provider: string
+  base_url: string
+  model: string
+  timeout_seconds: number
+  is_default: boolean
+  has_key: boolean
+  masked_key: string
+  supports_tools: boolean
+  supports_prefill: boolean
+  supports_tools_override: boolean | null
+  temperature: number | null
+  top_p: number | null
+  frequency_penalty: number | null
+  presence_penalty: number | null
+  max_tokens: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface LlmProfilePayload {
+  name?: string
+  provider?: string
+  base_url?: string | null
+  /** 明文 Key。不传 = 保持原值；传空串 = 清空；传新值 = 替换。 */
+  api_key?: string
+  model?: string
+  timeout_seconds?: number | null
+  is_default?: boolean
+  supports_tools_override?: boolean | null
+  temperature?: number | null
+  top_p?: number | null
+  frequency_penalty?: number | null
+  presence_penalty?: number | null
+  max_tokens?: number | null
+}
+
+export interface LlmConnectionTestRequest {
+  profile_id?: string
+  provider?: string
+  base_url?: string
+  api_key?: string
+  model?: string
+  timeout_seconds?: number
+  supports_tools_override?: boolean | null
+}
+
+export interface LlmConnectionTestResult {
+  ok: boolean
+  error: string | null
+  error_kind: string | null
+  sample: string | null
+  latency_ms: number | null
+  provider: string | null
+  model: string | null
+}
+
 export interface User {
   id: string
   email: string
@@ -201,6 +277,8 @@ export interface UserSession {
 // ─── 对话 ───
 
 export interface ChatConfig {
+  // 会话级 LLM 覆盖（ADR-7）：llm_profiles.id；null/缺省 = 继承账户默认配置
+  llm_profile_id?: string | null
   temperature?: number
   top_p?: number
   top_k?: number

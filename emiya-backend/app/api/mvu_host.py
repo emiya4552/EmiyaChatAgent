@@ -24,6 +24,8 @@ from app.database import get_db
 from app.models.message import Message
 from app.models.user import User
 from app.services.conversation_service import get_conversation_by_id
+from app.services.llm.context import llm_config_scope
+from app.services.llm.resolver import resolve_llm_config
 from app.services.llm_service import call_deepseek_non_stream
 from app.utils.exceptions import AppException, NotFoundException
 
@@ -187,12 +189,15 @@ async def mvu_generate_raw(
     if not messages:
         raise AppException("generateRaw：空 prompt", status_code=400)
 
+    # 走该对话生效的 LLM 配置（会话级覆盖 > 账户默认 > 全局 env），与聊天主流程同源。
+    llm_cfg = await resolve_llm_config(db, current_user.id, conv.chat_config)
     try:
-        text = await call_deepseek_non_stream(
-            messages,
-            temperature=max(0.0, min(request.temperature, 2.0)),
-            max_tokens=max(1, min(request.max_tokens, _GENERATE_MAX_TOKENS_CAP)),
-        )
+        with llm_config_scope(llm_cfg):
+            text = await call_deepseek_non_stream(
+                messages,
+                temperature=max(0.0, min(request.temperature, 2.0)),
+                max_tokens=max(1, min(request.max_tokens, _GENERATE_MAX_TOKENS_CAP)),
+            )
     except Exception as e:  # noqa: BLE001 —— LLM 侧任何失败（限流/5xx/网络/超时）别吐裸 500
         # 卡的重试/降级逻辑靠响应文本含 "[请求失败]" 判定（见开场脚本 generateQuietPrompt 重试），故回
         # 200 + 带标记的可读文本，让卡能识别并重试/降级；用户也能看清是 LLM 暂时不可用而非配置问题。
