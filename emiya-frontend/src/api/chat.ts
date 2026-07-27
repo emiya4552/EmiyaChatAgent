@@ -16,7 +16,9 @@ export function sendMessage(
   replyLength: string,
   callbacks: {
     onToken: (token: string) => void
-    onDone: (data: { message_id: string; conversation_id: string; new_memories?: number; affinity_score?: number; variables?: Record<string, unknown>; final_content?: string; final_display_content?: string; mvu_runtime_view?: unknown; mvu_browser_sync?: MvuBrowserSync; token_budget?: TokenBudgetReport; emotion?: string; emotion_intensity?: number; output_contract?: import('../types').OutputContractDiag }) => void
+    /** ADR-8 思维链：思考增量**单独**回调，绝不走 onToken（不流进正文气泡）。 */
+    onReasoning?: (delta: string) => void
+    onDone: (data: { message_id: string; conversation_id: string; new_memories?: number; affinity_score?: number; variables?: Record<string, unknown>; final_content?: string; final_display_content?: string; mvu_runtime_view?: unknown; mvu_browser_sync?: MvuBrowserSync; token_budget?: TokenBudgetReport; emotion?: string; emotion_intensity?: number; output_contract?: import('../types').OutputContractDiag; reasoning?: string; reasoning_source?: string; reasoning_duration_ms?: number; reasoning_auto_expand?: boolean }) => void
     onError: (error: string, partialMessageId?: string) => void
     onMemoryRecall?: (memories: Array<{ content: string; relevance: number }>) => void
     onRelationshipChange?: (data: { level: number; level_name: string; affinity_score: number }) => void
@@ -76,6 +78,8 @@ export function sendMessage(
               callbacks.onMemoryRecall?.(data.memories)
             } else if (event === 'message_delta') {
               callbacks.onToken(data.content)
+            } else if (event === 'reasoning_delta') {
+              callbacks.onReasoning?.(data.content)
             } else if (event === 'message_done') {
               callbacks.onDone(data)
             } else if (event === 'error') {
@@ -112,7 +116,9 @@ export function watchLive(
   signal: AbortSignal,
   callbacks: {
     onToken: (token: string) => void
-    onDone: (data: { message_id: string; conversation_id: string; final_content?: string; final_display_content?: string; mvu_runtime_view?: unknown; mvu_browser_sync?: MvuBrowserSync; token_budget?: TokenBudgetReport; emotion?: string; emotion_intensity?: number; output_contract?: import('../types').OutputContractDiag }) => void
+    /** ADR-8 思维链：旁观流同样分开传思考。 */
+    onReasoning?: (delta: string) => void
+    onDone: (data: { message_id: string; conversation_id: string; final_content?: string; final_display_content?: string; mvu_runtime_view?: unknown; mvu_browser_sync?: MvuBrowserSync; token_budget?: TokenBudgetReport; emotion?: string; emotion_intensity?: number; output_contract?: import('../types').OutputContractDiag; reasoning?: string; reasoning_source?: string; reasoning_duration_ms?: number; reasoning_auto_expand?: boolean }) => void
     onMemoryRecall?: (memories: Array<{ content: string; relevance: number }>) => void
     onContractStage?: (stage: string) => void
     onError: () => void
@@ -157,6 +163,8 @@ export function watchLive(
 
             if (event === 'message_delta') {
               callbacks.onToken(data.content)
+            } else if (event === 'reasoning_delta') {
+              callbacks.onReasoning?.(data.content)
             } else if (event === 'message_done') {
               callbacks.onDone(data)
             } else if (event === 'memory_recall') {

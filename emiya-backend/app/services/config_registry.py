@@ -34,6 +34,14 @@ STRICT_FALLBACKS: frozenset[str] = frozenset({"repair", "guide", "off"})
 DEFAULT_MODE = "auto"
 DEFAULT_STRICT_FALLBACK = "repair"
 
+# ── 思维链 effort 档位（ADR-8）──
+# 与 ST 的 Auto / Minimum / Low / Medium / High / Maximum 一一对应。
+# `auto` = 不下发任何 reasoning 参数，完全交给供应商默认（ST 同义）。
+REASONING_EFFORT_AUTO = "auto"
+REASONING_EFFORTS: frozenset[str] = frozenset(
+    {REASONING_EFFORT_AUTO, "minimum", "low", "medium", "high", "maximum"}
+)
+
 
 # ── 父分组 id（前端据此渲染折叠区；label 由前端持有，避免中英漂移）──
 class Group:
@@ -44,6 +52,7 @@ class Group:
     OUTPUT_CONTRACT_EXEC = "output_contract_exec"
     MEMORY = "memory"          # 账户级：记忆系统（ADR-4）
     CONTEXT = "context"        # 账户级：上下文/滑窗（ADR-4）
+    REASONING = "reasoning"    # 思维链承接层（ADR-8）：接住/展示/回灌/effort
 
 
 # 哨兵：区分"无系统默认"（不下发、由下游兜底）与"默认值恰好是 None"。
@@ -128,6 +137,18 @@ CHAT_CONFIG_ITEMS: tuple[ChatConfigItem, ...] = (
                    "enum", inheritable=True, choices=tuple(sorted(STRICT_FALLBACKS))),
     ChatConfigItem("output_contract_require_confirmed", Group.OUTPUT_CONTRACT_EXEC, True,
                    "bool", inheritable=True),
+    # ── 思维链承接（ADR-8，全部 inheritable：null=继承账户默认）──
+    # 只把「因卡 / 预设而异」的项开到会话层：**标签必须是会话级的**，因为每张卡自己定
+    # （真实卡用 <draft_notes>，不是 <think>）。auto_expand / 回灌包装串这类全局显示偏好
+    # 留在账户级，不在这里重复一份。
+    ChatConfigItem("reasoning_enabled", Group.REASONING, False, "bool", inheritable=True),
+    ChatConfigItem("reasoning_effort", Group.REASONING, False, "enum",
+                   inheritable=True, choices=tuple(sorted(REASONING_EFFORTS))),
+    ChatConfigItem("reasoning_auto_parse", Group.REASONING, True, "bool", inheritable=True),
+    ChatConfigItem("reasoning_parse_prefix", Group.REASONING, True, "str", inheritable=True),
+    ChatConfigItem("reasoning_parse_suffix", Group.REASONING, True, "str", inheritable=True),
+    ChatConfigItem("reasoning_add_to_prompts", Group.REASONING, True, "bool", inheritable=True),
+    ChatConfigItem("reasoning_max_additions", Group.REASONING, True, "int", inheritable=True),
 )
 
 # key → item 索引（去重校验：键不得重复）。
@@ -229,6 +250,9 @@ class AccountConfigItem:
                 return bool(value)
             if self.type == "enum":
                 return value if (self.choices and value in self.choices) else self.resolve_default()
+            if self.type == "str":
+                # 不 strip：思考标签的默认分隔符就是 "\n"，两端空白是有意义的值。
+                return value if isinstance(value, str) else self.resolve_default()
             v: float = int(value) if self.type == "int" else float(value)
         except (TypeError, ValueError):
             return self.resolve_default()
@@ -277,6 +301,26 @@ ACCOUNT_CONFIG_ITEMS: tuple[AccountConfigItem, ...] = (
                       default_setting="WORLDBOOK_BUDGET_PCT", clamp=(0, 100)),
     AccountConfigItem("worldbook_budget_cap", Group.WORLDBOOK, True, "int",
                       default_setting="WORLDBOOK_BUDGET_CAP", clamp=(0, 2000000)),
+    # ── 思维链承接层（ADR-8）──
+    # reasoning_enabled 为父开关（关掉 = 完全恢复改造前行为：思考原样留在正文里）。
+    AccountConfigItem("reasoning_enabled", Group.REASONING, False, "bool", default=True),
+    # 对应 ST "Request model reasoning"：要不要主动向供应商请求思考。
+    AccountConfigItem("reasoning_request", Group.REASONING, False, "bool", default=True),
+    AccountConfigItem("reasoning_effort", Group.REASONING, False, "enum",
+                      default=REASONING_EFFORT_AUTO, choices=tuple(sorted(REASONING_EFFORTS))),
+    # 对应 ST "Auto-Parse"：从正文里切标签式思考。
+    AccountConfigItem("reasoning_auto_parse", Group.REASONING, True, "bool", default=True),
+    # ⚠️ 默认是 R1 的 <think>，但**必须可改**：真实卡用 <draft_notes>（教堂拆除计划 1.71）。
+    AccountConfigItem("reasoning_parse_prefix", Group.REASONING, True, "str", default="<think>"),
+    AccountConfigItem("reasoning_parse_suffix", Group.REASONING, True, "str", default="</think>"),
+    AccountConfigItem("reasoning_auto_expand", Group.REASONING, True, "bool", default=False),
+    # ⚠️ 回灌**默认关**：ST 官方与多数供应商都不建议在多轮对话里把 CoT 送回模型。
+    AccountConfigItem("reasoning_add_to_prompts", Group.REASONING, True, "bool", default=False),
+    AccountConfigItem("reasoning_max_additions", Group.REASONING, True, "int",
+                      default=1, clamp=(0, 50)),
+    AccountConfigItem("reasoning_prompt_prefix", Group.REASONING, True, "str", default="<think>"),
+    AccountConfigItem("reasoning_prompt_suffix", Group.REASONING, True, "str", default="</think>"),
+    AccountConfigItem("reasoning_prompt_separator", Group.REASONING, True, "str", default="\n"),
 )
 
 _ACCOUNT_BY_KEY: dict[str, AccountConfigItem] = {}
@@ -346,6 +390,36 @@ def resolve_memory_tuning(account_config: dict | None) -> MemoryTuning:
         mmr_lambda=float(account_value(account_config, "memory_mmr_lambda")),
         dedup_threshold=float(account_value(account_config, "memory_dedup_threshold")),
     )
+
+
+# 思维链承接层的全部账户级键（ADR-8）。`resolve_reasoning_settings` 按此逐项解析。
+REASONING_ACCOUNT_KEYS: tuple[str, ...] = tuple(
+    it.key for it in ACCOUNT_CONFIG_ITEMS if it.group == Group.REASONING
+)
+
+
+def resolve_reasoning_settings(
+    account_config: dict | None,
+    chat_config: dict | None = None,
+) -> dict[str, Any]:
+    """思维链配置的三层解析：**会话覆盖 > 账户默认 > 全局默认**。
+
+    只有同时登记在 `CHAT_CONFIG_ITEMS` 里的那 7 个键才认会话覆盖（其余是账户级全局显示
+    偏好，没有 per-conversation 语义）。会话值为 `None` / 缺失 = 继承（维度 B 语义）。
+
+    返回 `{key: value}` 全量字典——调用方 `services.reasoning.resolve_reasoning_config`
+    直接装成 dataclass，不必知道哪些键能被会话覆盖。
+    """
+    cc = chat_config or {}
+    resolved: dict[str, Any] = {}
+    for key in REASONING_ACCOUNT_KEYS:
+        item = _ACCOUNT_BY_KEY[key]
+        override = cc.get(key) if key in _BY_KEY else None
+        if override is not None:
+            resolved[key] = item.coerce(override)
+        else:
+            resolved[key] = account_value(account_config, key)
+    return resolved
 
 
 def filter_account_config(account_config: dict | None) -> tuple[dict, list[str]]:

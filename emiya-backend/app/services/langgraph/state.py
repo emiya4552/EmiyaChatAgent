@@ -85,6 +85,14 @@ class ChatState(TypedDict):
     # 关键 dynamic_ref 值：relationship / memories / profile / constraints / summary
     enabled_blocks: set[str]
 
+    # 思维链承接（ADR-8）：chat_service 的流式循环剥离后写入，node_post_process 落
+    # Message.data 的 reasoning / reasoning_source / reasoning_duration_ms 三个子键。
+    # 无思考时三个键都不存在 → Message.data 保持 NULL（存量会话零迁移）。
+    # **正文里永远不含这段文本**，故契约 / MVU / 记忆 / 摘要 / 情绪都看不到它。
+    reasoning: str
+    reasoning_source: str         # native / parsed / mixed
+    reasoning_duration_ms: int
+
     # 输出
     assistant_reply: str          # prompt 真相版（进 history）
     assistant_display: str        # 显示版（markdownOnly 美化后，前端渲染；ADR-0003 双管线）

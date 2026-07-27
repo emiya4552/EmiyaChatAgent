@@ -28,22 +28,32 @@ const EXPECTED_SNAPSHOT: Record<string, [string, boolean, boolean]> = {
   output_contract_allow_full_rewrite: [GROUP.OUTPUT_CONTRACT_EXEC, true, true],
   output_contract_strict_fallback: [GROUP.OUTPUT_CONTRACT_EXEC, true, true],
   output_contract_require_confirmed: [GROUP.OUTPUT_CONTRACT_EXEC, true, true],
+  // 思维链承接（ADR-8）：全部 inheritable（null=继承账户默认）
+  reasoning_enabled: [GROUP.REASONING, false, true],
+  reasoning_effort: [GROUP.REASONING, false, true],
+  reasoning_auto_parse: [GROUP.REASONING, true, true],
+  reasoning_parse_prefix: [GROUP.REASONING, true, true],
+  reasoning_parse_suffix: [GROUP.REASONING, true, true],
+  reasoning_add_to_prompts: [GROUP.REASONING, true, true],
+  reasoning_max_additions: [GROUP.REASONING, true, true],
 }
 
 describe('configSchema chat_config metadata', () => {
-  it('matches the 20-key backend snapshot', () => {
+  it('matches the 27-key backend snapshot', () => {
     expect(chatConfigSnapshot()).toEqual(EXPECTED_SNAPSHOT)
   })
 
   it('has no duplicate keys', () => {
     const keys = CHAT_CONFIG_META.map(m => m.key)
     expect(keys.length).toBe(new Set(keys).size)
-    expect(keys.length).toBe(20)
+    expect(keys.length).toBe(27)
   })
 
   it('marks exactly the inheritable groups inheritable', () => {
-    // 可继承 = 「null 表示继承上层」的项：输出契约执行组 + LLM 接入（ADR-7）。
-    const inheritableGroups = new Set<string>([GROUP.OUTPUT_CONTRACT_EXEC, GROUP.LLM])
+    // 可继承 = 「null 表示继承上层」的项：输出契约执行组 + LLM 接入（ADR-7）+ 思维链（ADR-8）。
+    const inheritableGroups = new Set<string>([
+      GROUP.OUTPUT_CONTRACT_EXEC, GROUP.LLM, GROUP.REASONING,
+    ])
     for (const m of CHAT_CONFIG_META) {
       expect(m.inheritable).toBe(inheritableGroups.has(m.group))
     }

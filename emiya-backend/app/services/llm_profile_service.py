@@ -56,6 +56,8 @@ def provider_options() -> list[LlmProviderOption]:
             default_base_url=spec.default_base_url,
             supports_tools=spec.supports_tools,
             supports_prefill=spec.supports_prefill,
+            supports_reasoning=spec.supports_reasoning,
+            supports_reasoning_effort=spec.supports_reasoning_effort,
             example_models=list(spec.example_models),
         )
         for spec in PROVIDER_SPECS
@@ -94,6 +96,8 @@ def to_response(profile: LlmProfile) -> LlmProfileResponse:
         masked_key=mask_key(plaintext),
         supports_tools=supports_tools,
         supports_prefill=spec.supports_prefill,
+        supports_reasoning=spec.supports_reasoning,
+        supports_reasoning_effort=spec.supports_reasoning_effort,
         supports_tools_override=profile.supports_tools_override,
         temperature=profile.temperature,
         top_p=profile.top_p,
@@ -319,6 +323,7 @@ async def build_test_config(
         timeout=min(_clamp_timeout(data.timeout_seconds), settings.LLM_TEST_TIMEOUT),
         supports_tools=spec.supports_tools if override is None else bool(override),
         prefill_style=spec.prefill_style,
+        reasoning_style=spec.reasoning_style,
     )
 
 

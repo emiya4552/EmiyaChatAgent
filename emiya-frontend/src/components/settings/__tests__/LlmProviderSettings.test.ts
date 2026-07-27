@@ -30,6 +30,8 @@ const PROVIDERS: LlmProviderOption[] = [
     default_base_url: 'https://api.deepseek.com/v1',
     supports_tools: true,
     supports_prefill: true,
+    supports_reasoning: true,
+    supports_reasoning_effort: true,
     example_models: ['deepseek-chat'],
   },
   {
@@ -38,6 +40,8 @@ const PROVIDERS: LlmProviderOption[] = [
     default_base_url: 'https://api.openai.com/v1',
     supports_tools: true,
     supports_prefill: false,
+    supports_reasoning: true,
+    supports_reasoning_effort: true,
     example_models: ['gpt-4o'],
   },
 ]

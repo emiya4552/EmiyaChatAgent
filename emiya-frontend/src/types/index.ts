@@ -141,7 +141,23 @@ export interface AccountConfig {
   history_budget_cap?: number
   worldbook_budget_pct?: number
   worldbook_budget_cap?: number
+  // 思维链承接（ADR-8）。账户默认，会话可覆盖其中 7 项（见 ChatConfig）。
+  reasoning_enabled?: boolean
+  reasoning_request?: boolean
+  reasoning_effort?: ReasoningEffort
+  reasoning_auto_parse?: boolean
+  reasoning_parse_prefix?: string
+  reasoning_parse_suffix?: string
+  reasoning_auto_expand?: boolean
+  reasoning_add_to_prompts?: boolean
+  reasoning_max_additions?: number
+  reasoning_prompt_prefix?: string
+  reasoning_prompt_suffix?: string
+  reasoning_prompt_separator?: string
 }
+
+/** 思考强度档位（后端 config_registry.REASONING_EFFORTS）。 */
+export type ReasoningEffort = 'auto' | 'minimum' | 'low' | 'medium' | 'high' | 'maximum'
 
 // ─── LLM 接入配置（ADR-7）───
 
@@ -152,6 +168,10 @@ export interface LlmProviderOption {
   default_base_url: string
   supports_tools: boolean
   supports_prefill: boolean
+  /** 能不能**请求**思考（ADR-8）。接收思考是无条件的，与这一位无关。 */
+  supports_reasoning: boolean
+  /** 能不能调思考深浅档位。GLM / Kimi 只能开关思考，故为 false。 */
+  supports_reasoning_effort: boolean
   example_models: string[]
 }
 
@@ -301,6 +321,15 @@ export interface ChatConfig {
   output_contract_strict_fallback?: string | null
   // ADR-2c 严格声明模式覆盖；null/缺省 = 继承全局默认
   output_contract_require_confirmed?: boolean | null
+  // 思维链承接覆盖（ADR-8）；null/缺省 = 继承账户默认。
+  // 解析标签是会话级的：每张卡自己定（真实卡用 <draft_notes>，不是 <think>）。
+  reasoning_enabled?: boolean | null
+  reasoning_effort?: ReasoningEffort | null
+  reasoning_auto_parse?: boolean | null
+  reasoning_parse_prefix?: string | null
+  reasoning_parse_suffix?: string | null
+  reasoning_add_to_prompts?: boolean | null
+  reasoning_max_additions?: number | null
 }
 
 export interface TokenBudgetReport {
@@ -325,6 +354,15 @@ export interface TokenBudgetReport {
     remaining: number
     pct: number
     cap: number
+  }
+  /** 本轮思考吃掉的输出配额（ADR-8）。仅当本轮真有思考时后端才回填。 */
+  reasoning?: {
+    reasoning_tokens: number
+    reply_tokens: number
+    output_used: number
+    output_reserved: number
+    output_remaining: number
+    exhausted: boolean
   }
 }
 
@@ -583,6 +621,16 @@ export interface Message {
   created_at: string
   // 可见输出契约本轮诊断（ADR-1e/1f）：随 message_done 到达，仅 assistant 消息可能有
   output_contract?: OutputContractDiag | null
+  // ── 思维链（ADR-8）──
+  // 后端剥离后的思考文本，**从不出现在 content / display_content 里**。
+  // 历史消息经 GET /messages 从 Message.data.reasoning 读出；本轮经 message_done 到达。
+  reasoning?: string | null
+  reasoning_source?: 'native' | 'parsed' | 'mixed' | null
+  reasoning_duration_ms?: number | null
+  /** 折叠块是否默认展开（账户级 reasoning_auto_expand）。仅本轮消息带。 */
+  reasoning_auto_expand?: boolean
+  /** 流式期间为真：折叠块显示"正在思考…" */
+  reasoning_streaming?: boolean
 }
 
 // 可见输出契约本轮诊断稳定结构（ADR-1f）。三维分开：outcome=可检查规则是否满足、

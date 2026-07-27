@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
 from app.models.message import Message
+from app.services.llm_service import LlmStreamChunk
 
 
 def _parse_sse(text: str) -> list[dict]:
@@ -99,13 +100,13 @@ async def test_message_done_carries_output_contract_diagnostics(
     from app.services.output_contracts import detect_entry_heuristic
 
     async def _emit_narrative(*args, **kwargs):
-        yield "正文"
+        yield LlmStreamChunk(content="正文")
 
     async def _emit_tail(*args, **kwargs):
         yield "姓名：伶伶"
 
     monkeypatch.setattr(
-        "app.services.chat_service.call_deepseek_stream",
+        "app.services.chat_service.call_deepseek_stream_chunks",
         _emit_narrative,
     )
     monkeypatch.setattr(
@@ -177,14 +178,14 @@ async def test_message_done_reports_output_contract_missing_when_repair_fails(
     from app.services.output_contracts import detect_entry_heuristic
 
     async def _emit_narrative(*args, **kwargs):
-        yield "正文"
+        yield LlmStreamChunk(content="正文")
 
     async def _fail_tail(*args, **kwargs):
         raise RuntimeError("simulated tail failure")
         yield ""  # pragma: no cover
 
     monkeypatch.setattr(
-        "app.services.chat_service.call_deepseek_stream",
+        "app.services.chat_service.call_deepseek_stream_chunks",
         _emit_narrative,
     )
     monkeypatch.setattr(
@@ -254,10 +255,10 @@ async def test_double_ai_mvu_update_is_applied_after_narrative(
 
     async def _emit_narrative(*args, **kwargs):
         assert kwargs.get("tools") is None
-        yield "score changes"
+        yield LlmStreamChunk(content="score changes")
 
     monkeypatch.setattr(
-        "app.services.chat_service.call_deepseek_stream",
+        "app.services.chat_service.call_deepseek_stream_chunks",
         _emit_narrative,
     )
 

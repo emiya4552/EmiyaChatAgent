@@ -26,6 +26,9 @@ class LlmProfileResponse(BaseModel):
     # 本条配置最终生效的能力位（已合并 provider 默认与用户覆盖）。
     supports_tools: bool
     supports_prefill: bool
+    # ADR-8：能不能**请求**思考 / 调深浅档位。接收思考无条件，与这两位无关。
+    supports_reasoning: bool = False
+    supports_reasoning_effort: bool = False
     # 用户显式覆盖值；None = 跟随 provider 默认。
     supports_tools_override: bool | None = None
     temperature: float | None = None
@@ -86,6 +89,9 @@ class LlmProviderOption(BaseModel):
     default_base_url: str
     supports_tools: bool
     supports_prefill: bool
+    # ADR-8：能不能**请求**思考 / 调深浅档位（UI 据此禁用 effort 下拉）。
+    supports_reasoning: bool = False
+    supports_reasoning_effort: bool = False
     example_models: list[str]
 
 

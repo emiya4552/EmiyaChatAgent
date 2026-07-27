@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.services.llm.providers import PREFILL_NONE
+from app.services.llm.providers import PREFILL_NONE, REASONING_NONE, REASONING_THINKING_TYPE
 
 # 配置来源，仅用于日志/诊断与前端「当前生效配置」回显。
 SOURCE_PROFILE = "profile"
@@ -42,6 +42,9 @@ class LlmConfig:
     timeout: float
     supports_tools: bool
     prefill_style: str
+    # 思维链 effort 的请求风格（ADR-8）。默认 none = 只收思考、不发 effort 参数，
+    # 这样存量代码里手搓 LlmConfig 的地方（测试 / 连通性探测）行为完全不变。
+    reasoning_style: str = REASONING_NONE
     source: str = SOURCE_ENV
     profile_id: str | None = None
     profile_name: str | None = None
@@ -57,6 +60,16 @@ class LlmConfig:
     @property
     def supports_prefill(self) -> bool:
         return self.prefill_style != PREFILL_NONE
+
+    @property
+    def supports_reasoning(self) -> bool:
+        """能不能**请求**思考。接收思考与这一位无关（见 `llm.providers` docstring）。"""
+        return self.reasoning_style != REASONING_NONE
+
+    @property
+    def supports_reasoning_effort(self) -> bool:
+        """能不能调思考的深浅档位（GLM / Kimi 只能开关，故为 False）。"""
+        return self.reasoning_style not in (REASONING_NONE, REASONING_THINKING_TYPE)
 
     @property
     def masked_key(self) -> str:

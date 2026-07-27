@@ -24,6 +24,8 @@ export const useChatStore = defineStore('chat', () => {
   const messages = ref<Message[]>([])
   const isStreaming = ref(false)
   const streamingContent = ref('')
+  // ADR-8 思维链：本轮思考的累积缓冲，与 streamingContent **完全分开**。
+  const streamingReasoning = ref('')
   // ADR-1g strict：草稿不流式，只显示阶段状态（drafting/structuring/…）。空串=非 strict。
   const contractStage = ref<string>('')
   const error = ref<string | null>(null)
@@ -326,6 +328,15 @@ export const useChatStore = defineStore('chat', () => {
           aiMsg.content = streamingContent.value
         }
       },
+      // ADR-8：思考累进**思考字段**，绝不碰 content —— 正文气泡里不会出现思考。
+      onReasoning(delta) {
+        streamingReasoning.value += delta
+        const aiMsg = messages.value.find((m) => m.id === aiTempId)
+        if (aiMsg) {
+          aiMsg.reasoning = streamingReasoning.value
+          aiMsg.reasoning_streaming = true
+        }
+      },
       onContractStage(stage) {
         // strict：草稿不流式，用阶段状态提示用户；done 时清空，等 message_done 替换正文。
         contractStage.value = stage === 'done' ? '' : stage
@@ -333,6 +344,7 @@ export const useChatStore = defineStore('chat', () => {
       onDone(data) {
         isStreaming.value = false
         streamingContent.value = ''
+        streamingReasoning.value = ''
         contractStage.value = ''
         abortController = null
         // 用后端返回的真 Message.id 替换 aiTempId；用 final_content 覆盖流式累积版
@@ -349,6 +361,14 @@ export const useChatStore = defineStore('chat', () => {
           }
           if (data?.output_contract) {
             aiMsg.output_contract = data.output_contract
+          }
+          // ADR-8：以后端剥离后的权威版覆盖流式累积版；无思考时字段不存在 → 不动。
+          aiMsg.reasoning_streaming = false
+          if (typeof data?.reasoning === 'string') {
+            aiMsg.reasoning = data.reasoning
+            aiMsg.reasoning_source = (data.reasoning_source as Message['reasoning_source']) ?? null
+            aiMsg.reasoning_duration_ms = data.reasoning_duration_ms ?? null
+            aiMsg.reasoning_auto_expand = !!data.reasoning_auto_expand
           }
         }
         if (data?.mvu_runtime_view) {
@@ -386,6 +406,7 @@ export const useChatStore = defineStore('chat', () => {
       onError(err, partialMessageId) {
         error.value = err
         isStreaming.value = false
+        streamingReasoning.value = ''
         contractStage.value = ''
         abortController = null
         // 中断时如有 partial_message_id（已落库的不完整消息），替换 aiTempId 并补 [流式中断]
@@ -426,6 +447,7 @@ export const useChatStore = defineStore('chat', () => {
   function clearMessages() {
     messages.value = []
     streamingContent.value = ''
+    streamingReasoning.value = ''
     isStreaming.value = false
   }
 
@@ -455,6 +477,17 @@ export const useChatStore = defineStore('chat', () => {
         const aiMsg = messages.value.find((m) => m.id === liveAiMsgId)
         if (aiMsg) aiMsg.content = streamingContent.value
       },
+      // ADR-8：旁观流的思考同样只进思考字段。
+      onReasoning(delta) {
+        if (abortController) return
+        if (!liveAiMsgId) return
+        streamingReasoning.value += delta
+        const aiMsg = messages.value.find((m) => m.id === liveAiMsgId)
+        if (aiMsg) {
+          aiMsg.reasoning = streamingReasoning.value
+          aiMsg.reasoning_streaming = true
+        }
+      },
       onContractStage(stage) {
         if (abortController) return
         contractStage.value = stage === 'done' ? '' : stage
@@ -464,6 +497,7 @@ export const useChatStore = defineStore('chat', () => {
         if (abortController) return
         isStreaming.value = false
         streamingContent.value = ''
+        streamingReasoning.value = ''
         contractStage.value = ''
         // 用真 id 替换 liveAiMsgId 消息；final_content=prompt 真相版，
         // final_display_content=显示版（ADR-0003 双管线，MessageBubble 优先渲染）
@@ -479,6 +513,13 @@ export const useChatStore = defineStore('chat', () => {
             }
             if (data?.output_contract) {
               aiMsg.output_contract = data.output_contract
+            }
+            aiMsg.reasoning_streaming = false
+            if (typeof data?.reasoning === 'string') {
+              aiMsg.reasoning = data.reasoning
+              aiMsg.reasoning_source = (data.reasoning_source as Message['reasoning_source']) ?? null
+              aiMsg.reasoning_duration_ms = data.reasoning_duration_ms ?? null
+              aiMsg.reasoning_auto_expand = !!data.reasoning_auto_expand
             }
           }
         }
@@ -513,6 +554,7 @@ export const useChatStore = defineStore('chat', () => {
     liveAiMsgId = null
     isStreaming.value = false
     streamingContent.value = ''
+    streamingReasoning.value = ''
     if (liveAbortController) {
       liveAbortController.abort()
       liveAbortController = null
@@ -523,6 +565,7 @@ export const useChatStore = defineStore('chat', () => {
     messages,
     isStreaming,
     streamingContent,
+    streamingReasoning,
     contractStage,
     error,
     mvuRuntimeView,

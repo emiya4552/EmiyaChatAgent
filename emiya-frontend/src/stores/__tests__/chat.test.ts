@@ -138,3 +138,99 @@ describe('useChatStore.sendMessage', () => {
     expect(store.error).toBe('请求失败')
   })
 })
+
+// ─── ADR-8 思维链：思考与正文分流 ───
+
+describe('useChatStore 思维链承接（ADR-8）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+  })
+
+  function startSend() {
+    const store = useChatStore()
+    let cb: any = null
+    ;(chatApi.sendMessage as any).mockImplementation(
+      (_c: string, _t: string, _r: string, callbacks: any) => {
+        cb = callbacks
+        return new AbortController()
+      }
+    )
+    store.sendMessage('conv-1', '你好', 'short')
+    return { store, cb: () => cb }
+  }
+
+  it('onReasoning 只累进 reasoning，**绝不碰 content**（思考不流进正文气泡）', () => {
+    const { store, cb } = startSend()
+    cb().onReasoning('先')
+    cb().onReasoning('想想')
+    cb().onToken('正文')
+
+    const ai = store.messages[1]
+    expect(ai.reasoning).toBe('先想想')
+    expect(ai.reasoning_streaming).toBe(true)
+    expect(ai.content).toBe('正文')          // 思考没混进来
+    expect(store.streamingContent).toBe('正文')
+    expect(store.streamingReasoning).toBe('先想想')
+  })
+
+  it('onDone 用后端权威版覆盖流式累积版并带上元数据', () => {
+    const { store, cb } = startSend()
+    cb().onReasoning('流式半截')
+    cb().onDone({
+      message_id: 'real-1',
+      conversation_id: 'conv-1',
+      reasoning: '后端剥离后的完整思考',
+      reasoning_source: 'parsed',
+      reasoning_duration_ms: 1800,
+      reasoning_auto_expand: true,
+    })
+
+    const ai = store.messages[1]
+    expect(ai.reasoning).toBe('后端剥离后的完整思考')
+    expect(ai.reasoning_source).toBe('parsed')
+    expect(ai.reasoning_duration_ms).toBe(1800)
+    expect(ai.reasoning_auto_expand).toBe(true)
+    expect(ai.reasoning_streaming).toBe(false)
+    expect(store.streamingReasoning).toBe('')   // 缓冲已清
+  })
+
+  it('无思考的普通回合不写任何 reasoning 字段', () => {
+    const { store, cb } = startSend()
+    cb().onToken('你好')
+    cb().onDone({ message_id: 'real-2', conversation_id: 'conv-1' })
+
+    const ai = store.messages[1]
+    expect(ai.reasoning).toBeUndefined()
+    expect(ai.reasoning_source).toBeUndefined()
+  })
+
+  it('切对话 / 出错时清掉思考缓冲，不串到下一轮', () => {
+    const { store, cb } = startSend()
+    cb().onReasoning('上一轮的思考')
+    expect(store.streamingReasoning).toBe('上一轮的思考')
+
+    cb().onError('网络失败')
+    expect(store.streamingReasoning).toBe('')
+
+    store.clearMessages()
+    expect(store.streamingReasoning).toBe('')
+  })
+
+  it('旁观流（live）同样把思考单独接住', () => {
+    const store = useChatStore()
+    let cb: any = null
+    ;(chatApi.watchLive as any).mockImplementation(
+      (_c: string, _s: AbortSignal, callbacks: any) => { cb = callbacks }
+    )
+    store.startLiveWatch('conv-1')
+
+    // live 的思考要等第一条 token 建出消息壳后才有落点
+    cb.onToken('正')
+    cb.onReasoning('旁观到的思考')
+
+    const ai = store.messages[0]
+    expect(ai.content).toBe('正')
+    expect(ai.reasoning).toBe('旁观到的思考')
+  })
+})

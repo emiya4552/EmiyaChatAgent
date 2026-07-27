@@ -17,6 +17,13 @@ from app.models.user import User
 from app.services.context_service import update_summary
 from app.services.ejs_engine import EJSEngine
 from app.services.macro_engine import MacroEngine
+from app.services.reasoning import (
+    SOURCE_PARSED,
+    apply_reasoning_to_history,
+    build_reasoning_payload,
+    read_message_reasoning,
+    resolve_reasoning_config,
+)
 
 
 def _render_content(content: str, scope: dict | None, run_ejs: bool = True) -> str:
@@ -429,11 +436,31 @@ def _count_message_tokens(messages: list[dict]) -> int:
 
 
 def _history_message_dict(message: Message) -> dict:
-    """把 Message ORM 转为可跨 LangGraph 节点传递的普通 dict。"""
-    return {
+    """把 Message ORM 转为可跨 LangGraph 节点传递的普通 dict。
+
+    `reasoning` 只是**候选**：`apply_reasoning_to_history` 会按配置决定回灌还是摘掉，
+    出了那个函数就不再有这个键，因此不可能有思考文本意外漏进 prompt。
+    """
+    item = {
         "role": message.role,
         "content": message.content or "",
     }
+    thought = read_message_reasoning(message.data)
+    if thought:
+        item["reasoning"] = thought
+    return item
+
+
+def _reasoning_message_data(state: ChatState) -> dict | None:
+    """本轮 assistant 消息要落库的 `Message.data`（ADR-8）。无思考 → None（列保持 NULL）。"""
+    text = state.get("reasoning") or ""
+    if not text:
+        return None
+    return build_reasoning_payload(
+        reasoning=text,
+        source=state.get("reasoning_source") or SOURCE_PARSED,
+        duration_ms=state.get("reasoning_duration_ms"),
+    )
 
 
 def _truncate_history(history: list, budget: int) -> list:
@@ -547,8 +574,19 @@ async def node_prepare_history(state: ChatState) -> dict:
             1 for m in all_messages if m.role in ("user", "assistant")
         )
 
+        # ADR-8：思维链回灌控制。**默认不回灌**（与 ST 官方及多数供应商的建议一致）；
+        # 开启后从末尾算最多带 max_additions 块。放在这里而不是 build_prompt 里，是为了让
+        # 回灌产生的 token 增量被 build_prompt 既有的预算计算自然吃掉——不另造一套预算。
+        # 关闭时本函数把 reasoning 键摘干净，思考文本因此不可能漏进 prompt。
+        reasoning_cfg = resolve_reasoning_config(
+            state.get("account_config"), conv.chat_config
+        )
+        history = apply_reasoning_to_history(
+            [_history_message_dict(m) for m in recent], reasoning_cfg
+        )
+
         return {
-            "recent_messages": [_history_message_dict(m) for m in recent],
+            "recent_messages": history,
             "summary_context": summary or "",
             "dialogue_message_count": dialogue_count,
             "is_first_round": len(all_messages) <= 1,
@@ -1181,6 +1219,9 @@ async def node_post_process(state: ChatState) -> dict:
                 id=msg_id,
                 conversation_id=conv_id, role="assistant", content=processed_reply,
                 display_content=display_reply,
+                # ADR-8：思维链落 data JSONB 的子键（不新增列 → 存量消息零迁移）。
+                # 没接到思考就保持 NULL，与改造前完全一致。
+                data=_reasoning_message_data(state),
             )
             db.add(assistant_msg)
             # 立即把 UUID 返回给 SSE；不等 flush 后的 column default。
