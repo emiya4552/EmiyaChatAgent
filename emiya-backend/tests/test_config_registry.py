@@ -38,6 +38,14 @@ EXPECTED_SCHEMA = {
     "output_contract_allow_full_rewrite": ("output_contract_exec", True, True, False),
     "output_contract_strict_fallback": ("output_contract_exec", True, True, False),
     "output_contract_require_confirmed": ("output_contract_exec", True, True, False),
+    # 思维链承接（ADR-8）：全部 inheritable，无系统默认字面量（继承账户默认）
+    "reasoning_enabled": ("reasoning", False, True, False),
+    "reasoning_effort": ("reasoning", False, True, False),
+    "reasoning_auto_parse": ("reasoning", True, True, False),
+    "reasoning_parse_prefix": ("reasoning", True, True, False),
+    "reasoning_parse_suffix": ("reasoning", True, True, False),
+    "reasoning_add_to_prompts": ("reasoning", True, True, False),
+    "reasoning_max_additions": ("reasoning", True, True, False),
 }
 
 
@@ -55,7 +63,7 @@ def test_schema_snapshot_matches_registry():
 
 def test_allowed_keys_matches_snapshot():
     keys = reg.chat_config_allowed_keys()
-    assert len(keys) == 20
+    assert len(keys) == 27
     assert keys == frozenset(EXPECTED_SCHEMA)
 
 

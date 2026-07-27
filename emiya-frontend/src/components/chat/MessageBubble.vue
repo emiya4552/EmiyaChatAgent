@@ -14,6 +14,12 @@
           <span>·</span>
           <time :datetime="message.created_at">{{ formattedTime }}</time>
         </div>
+        <!-- ADR-8 思维链：折叠块在正文**上方**，与正文完全分开的字段（message.reasoning）。
+             思考从不进 content/display_content，所以这里不影响下方任何渲染链路。 -->
+        <ReasoningBlock
+          v-if="message.role === 'assistant' && message.reasoning"
+          :message="message"
+        />
         <template v-if="message.role === 'assistant' && isStreamingMsg">
           <StreamingText :text="displayContent" :is-streaming="true" />
         </template>
@@ -65,6 +71,7 @@
 import { computed } from 'vue'
 import type { Message } from '../../types'
 import StreamingText from './StreamingText.vue'
+import ReasoningBlock from './ReasoningBlock.vue'
 import { useChatStore } from '../../stores/chat'
 import { useAuthStore } from '../../stores/auth'
 import { avatarColor } from '../../utils/avatar'

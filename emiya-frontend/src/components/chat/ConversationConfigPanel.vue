@@ -367,6 +367,84 @@
         </div>
       </n-collapse-item>
 
+      <!-- ───── 思维链承接（ADR-8）───── -->
+      <n-collapse-item title="思维链 (CoT)" name="reasoning">
+        <div class="params-grid">
+          <n-form-item label="承接思维链" label-placement="left">
+            <n-select
+              v-model:value="reasoningEnabledControl"
+              :options="INHERIT_BOOL_OPTIONS"
+              style="width: 160px"
+            />
+            <span class="switch-hint">
+              接住模型的思考过程、折叠展示，且不让它污染正文（不进格式契约、MVU 解析、记忆与摘要）。
+              默认继承账户设置。
+            </span>
+          </n-form-item>
+          <n-form-item label="思考强度" label-placement="left">
+            <n-select
+              v-model:value="reasoningEffortControl"
+              :options="reasoningEffortInheritOptions"
+              style="width: 200px"
+            />
+            <span class="switch-hint">
+              思考与正文共享输出 token 配额；调高后若回复变短，请同时调高「Token 预算 → 输出上限」。
+              不支持指定强度的供应商会自动忽略。
+            </span>
+          </n-form-item>
+          <n-collapse class="advanced-collapse">
+            <n-collapse-item title="高级设置" name="adv">
+              <n-form-item label="解析思考标签" label-placement="left">
+                <n-select
+                  v-model:value="reasoningAutoParseControl"
+                  :options="INHERIT_BOOL_OPTIONS"
+                  style="width: 160px"
+                />
+              </n-form-item>
+              <n-form-item label="标签（起 / 止）" label-placement="left">
+                <n-input
+                  v-model:value="reasoningParsePrefixControl"
+                  placeholder="继承（默认 <think>）"
+                  style="width: 175px"
+                />
+                <n-input
+                  v-model:value="reasoningParseSuffixControl"
+                  placeholder="继承（默认 </think>）"
+                  style="width: 175px; margin-left: 8px"
+                />
+              </n-form-item>
+              <p class="switch-hint" style="margin: 0 0 10px">
+                <strong>按卡设置</strong>：默认是 DeepSeek-R1 的 <code>&lt;think&gt;</code>，但很多卡
+                自定义标签（如 <code>&lt;draft_notes&gt;</code>）。填错会让整段思考漏进正文气泡。
+                两个都留空 = 继承账户默认。
+              </p>
+              <n-form-item label="回灌给模型" label-placement="left">
+                <n-select
+                  v-model:value="reasoningAddToPromptsControl"
+                  :options="INHERIT_BOOL_OPTIONS"
+                  style="width: 160px"
+                />
+                <span class="switch-hint">
+                  默认关：多数供应商不建议在多轮对话里把思维链送回模型。
+                </span>
+              </n-form-item>
+              <n-form-item label="最多回灌几块" label-placement="left">
+                <n-input-number
+                  v-model:value="localConfig.reasoning_max_additions"
+                  :min="0"
+                  :max="50"
+                  :step="1"
+                  placeholder="继承"
+                  clearable
+                  style="width: 160px"
+                />
+                <span class="switch-hint">从最近一条往前数；0 = 不限。</span>
+              </n-form-item>
+            </n-collapse-item>
+          </n-collapse>
+        </div>
+      </n-collapse-item>
+
       <n-collapse-item title="Author's Note 作者笔记" name="an">
         <n-form-item label="内容" label-placement="top">
           <n-input
@@ -421,10 +499,11 @@ import { fetchTemplates } from '../../api/template'
 import { fetchRegexPresets } from '../../api/regexPreset'
 import type {
   ChatConfig, WorldbookListItem, PresetInfo, TemplateListItem, RegexPresetInfo,
-  MvuUpdateInfo, TokenBudgetReport, OutputContractDiag, LlmProfile,
+  MvuUpdateInfo, TokenBudgetReport, OutputContractDiag, LlmProfile, ReasoningEffort,
 } from '../../types'
 import {
   enumFromInherit, enumToInherit, boolFromInherit, boolToInherit, INHERIT_BOOL_OPTIONS,
+  REASONING_EFFORT_OPTIONS,
 } from '../../config/configSchema'
 
 const props = defineProps<{ visible: boolean }>()
@@ -784,6 +863,39 @@ const ocRewriteControl = computed<string>({
 const ocRequireConfirmedControl = computed<string>({
   get: () => boolFromInherit(localConfig.value.output_contract_require_confirmed),
   set: (s) => { localConfig.value.output_contract_require_confirmed = boolToInherit(s) },
+})
+
+// ── 思维链承接的会话覆盖（ADR-8）。全部 null = 继承账户默认 ──
+const reasoningEffortInheritOptions = [
+  { label: '继承', value: 'inherit' },
+  ...REASONING_EFFORT_OPTIONS,
+]
+const reasoningEnabledControl = computed<string>({
+  get: () => boolFromInherit(localConfig.value.reasoning_enabled),
+  set: (s) => { localConfig.value.reasoning_enabled = boolToInherit(s) },
+})
+const reasoningAutoParseControl = computed<string>({
+  get: () => boolFromInherit(localConfig.value.reasoning_auto_parse),
+  set: (s) => { localConfig.value.reasoning_auto_parse = boolToInherit(s) },
+})
+const reasoningAddToPromptsControl = computed<string>({
+  get: () => boolFromInherit(localConfig.value.reasoning_add_to_prompts),
+  set: (s) => { localConfig.value.reasoning_add_to_prompts = boolToInherit(s) },
+})
+const reasoningEffortControl = computed<string>({
+  get: () => enumFromInherit(localConfig.value.reasoning_effort),
+  set: (s) => {
+    localConfig.value.reasoning_effort = enumToInherit(s) as ReasoningEffort | null
+  },
+})
+// 标签是字符串覆盖：**空串视为「继承」**（不能存 ""，那会让解析静默失效）。
+const reasoningParsePrefixControl = computed<string>({
+  get: () => localConfig.value.reasoning_parse_prefix ?? '',
+  set: (s) => { localConfig.value.reasoning_parse_prefix = s.length ? s : null },
+})
+const reasoningParseSuffixControl = computed<string>({
+  get: () => localConfig.value.reasoning_parse_suffix ?? '',
+  set: (s) => { localConfig.value.reasoning_parse_suffix = s.length ? s : null },
 })
 
 // 上一轮结构结果：取最近一条带 output_contract 的 assistant 消息诊断。

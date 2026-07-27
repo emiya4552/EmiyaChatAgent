@@ -316,6 +316,139 @@
               账户级默认垫在对话覆盖之下：某对话若单独调了预算，以对话设置为准。留空 = 跟随全局默认。
             </p>
           </div>
+
+          <n-divider />
+
+          <!-- ───── 思维链承接（ADR-8）───── -->
+          <div class="section">
+            <h3 class="section-title">思维链 (CoT)</h3>
+            <n-form-item label="承接思维链">
+              <n-switch
+                :value="reasoningEnabled"
+                :loading="savingAccount"
+                @update:value="(v: boolean) => saveAccountConfig({ reasoning_enabled: v })"
+              />
+              <span class="switch-hint">
+                总开关：接住模型的思考过程、折叠展示，且**不让它污染正文**（不进格式契约、
+                MVU 解析、记忆与摘要）。关闭后思考会原样留在回复正文里。
+              </span>
+            </n-form-item>
+            <template v-if="reasoningEnabled">
+              <n-form-item label="请求模型思考">
+                <n-switch
+                  :value="reasoningRequest"
+                  :loading="savingAccount"
+                  @update:value="(v: boolean) => saveAccountConfig({ reasoning_request: v })"
+                />
+                <span class="switch-hint">
+                  主动向供应商请求思考。关闭则只被动接住模型自己吐的思考。
+                </span>
+              </n-form-item>
+              <n-form-item label="思考强度">
+                <n-select
+                  :value="reasoningEffort"
+                  :options="REASONING_EFFORT_OPTIONS"
+                  :loading="savingAccount"
+                  style="width: 200px"
+                  @update:value="(v: string) => saveAccountConfig({ reasoning_effort: v })"
+                />
+              </n-form-item>
+              <p class="hint">
+                思考与正文<strong>共享输出 token 配额</strong>。强度调高后若回复变短甚至为空，
+                请把上面「输出上限」一起调高（1024–4096 是常见区间）。不支持指定强度的供应商
+                （如智谱 GLM / Kimi 只能开关思考）会自动忽略这一项，不会报错。
+              </p>
+              <n-collapse class="advanced-collapse">
+                <n-collapse-item title="高级设置" name="adv">
+                  <n-form-item label="默认展开折叠块">
+                    <n-switch
+                      :value="reasoningAutoExpand"
+                      :loading="savingAccount"
+                      @update:value="(v: boolean) => saveAccountConfig({ reasoning_auto_expand: v })"
+                    />
+                  </n-form-item>
+                  <n-form-item label="从正文解析思考标签">
+                    <n-switch
+                      :value="reasoningAutoParse"
+                      :loading="savingAccount"
+                      @update:value="(v: boolean) => saveAccountConfig({ reasoning_auto_parse: v })"
+                    />
+                    <span class="switch-hint">
+                      预设 / 角色卡要求模型「先想再答」时，思考裹在标签里混在正文流中，靠这个切开。
+                    </span>
+                  </n-form-item>
+                  <n-form-item v-if="reasoningAutoParse" label="标签（起 / 止）">
+                    <n-input
+                      :value="reasoningParsePrefix"
+                      placeholder="<think>"
+                      style="width: 170px"
+                      @update:value="(v: string) => saveAccountConfig({ reasoning_parse_prefix: v })"
+                    />
+                    <n-input
+                      :value="reasoningParseSuffix"
+                      placeholder="</think>"
+                      style="width: 170px; margin-left: 8px"
+                      @update:value="(v: string) => saveAccountConfig({ reasoning_parse_suffix: v })"
+                    />
+                  </n-form-item>
+                  <p v-if="reasoningAutoParse" class="hint">
+                    默认是 DeepSeek-R1 的 <code>&lt;think&gt;</code>，但<strong>很多卡自己定标签</strong>
+                    （如 <code>&lt;draft_notes&gt;</code>）。标签不同会导致整段思考漏进正文，
+                    因此每个对话都能在「对话设置 → 思维链」里单独覆盖。
+                  </p>
+                  <n-divider style="margin: 12px 0" />
+                  <n-form-item label="把思考回灌给模型">
+                    <n-switch
+                      :value="reasoningAddToPrompts"
+                      :loading="savingAccount"
+                      @update:value="(v: boolean) => saveAccountConfig({ reasoning_add_to_prompts: v })"
+                    />
+                    <span class="switch-hint">
+                      <strong>默认关</strong>。多数供应商不建议在多轮对话里把思维链送回模型
+                      （既涨 token 又容易让模型钻进旧思路）。
+                    </span>
+                  </n-form-item>
+                  <template v-if="reasoningAddToPrompts">
+                    <n-form-item label="最多回灌几块">
+                      <n-input-number
+                        :value="accountConfig.reasoning_max_additions ?? null"
+                        :min="0"
+                        :max="50"
+                        :step="1"
+                        placeholder="1"
+                        clearable
+                        style="width: 180px"
+                        @update:value="(v: number | null) => saveAccountConfig({ reasoning_max_additions: v })"
+                      />
+                      <span class="switch-hint">从最近一条往前数；0 = 不限。</span>
+                    </n-form-item>
+                    <n-form-item label="包裹（起 / 止 / 分隔）">
+                      <n-input
+                        :value="accountConfig.reasoning_prompt_prefix ?? '<think>'"
+                        style="width: 130px"
+                        @update:value="(v: string) => saveAccountConfig({ reasoning_prompt_prefix: v })"
+                      />
+                      <n-input
+                        :value="accountConfig.reasoning_prompt_suffix ?? '</think>'"
+                        style="width: 130px; margin-left: 8px"
+                        @update:value="(v: string) => saveAccountConfig({ reasoning_prompt_suffix: v })"
+                      />
+                      <n-input
+                        :value="accountConfig.reasoning_prompt_separator ?? '\n'"
+                        style="width: 90px; margin-left: 8px"
+                        @update:value="(v: string) => saveAccountConfig({ reasoning_prompt_separator: v })"
+                      />
+                    </n-form-item>
+                  </template>
+                  <div class="actions">
+                    <n-button size="small" :loading="savingAccount" @click="resetReasoning">
+                      复位为默认
+                    </n-button>
+                  </div>
+                </n-collapse-item>
+              </n-collapse>
+            </template>
+          </div>
         </n-tab-pane>
 
         <!-- ───── Tab 3: 安全 ───── -->
@@ -482,6 +615,7 @@ import {
 import {
   boolFromInherit, boolToInherit,
   MEMORY_ADVANCED_KNOBS, BUDGET_ACCOUNT_KNOBS, EXTRACTION_CADENCE_OPTIONS,
+  REASONING_EFFORT_OPTIONS,
 } from '../config/configSchema'
 import type { AccountConfig } from '../types'
 import {
@@ -713,6 +847,28 @@ function onQueryRewriting(v: boolean) { saveAccountConfig({ memory_query_rewriti
 function onContradiction(v: boolean) { saveAccountConfig({ memory_contradiction_detection: v }) }
 // 数字旋钮：null（清空）= 回退全局；否则存账户值（后端钳制）。
 function onKnobChange(key: string, v: number | null) { saveAccountConfig({ [key]: v }) }
+
+// ── 思维链承接（ADR-8）──
+// getter 里的默认值只用于 UI 显示；真正的「继承全局」由后端 config_registry 解析。
+const reasoningEnabled = computed(() => accountConfig.value.reasoning_enabled ?? true)
+const reasoningRequest = computed(() => accountConfig.value.reasoning_request ?? true)
+const reasoningEffort = computed(() => accountConfig.value.reasoning_effort ?? 'auto')
+const reasoningAutoParse = computed(() => accountConfig.value.reasoning_auto_parse ?? true)
+const reasoningAutoExpand = computed(() => accountConfig.value.reasoning_auto_expand ?? false)
+const reasoningAddToPrompts = computed(() => accountConfig.value.reasoning_add_to_prompts ?? false)
+const reasoningParsePrefix = computed(() => accountConfig.value.reasoning_parse_prefix ?? '<think>')
+const reasoningParseSuffix = computed(() => accountConfig.value.reasoning_parse_suffix ?? '</think>')
+
+async function resetReasoning() {
+  await saveAccountConfig({
+    reasoning_enabled: null, reasoning_request: null, reasoning_effort: null,
+    reasoning_auto_parse: null, reasoning_parse_prefix: null, reasoning_parse_suffix: null,
+    reasoning_auto_expand: null, reasoning_add_to_prompts: null,
+    reasoning_max_additions: null, reasoning_prompt_prefix: null,
+    reasoning_prompt_suffix: null, reasoning_prompt_separator: null,
+  })
+  message.success('思维链设置已复位为默认')
+}
 
 async function resetMemoryAdvanced() {
   const patch: Record<string, null> = {

@@ -16,9 +16,18 @@
 - 供应商不支持 prefill → `call_deepseek_stream_prefix` 走**指令式续写**。
 - 供应商不支持 tools   → `call_deepseek_tools_non_stream` 走 **JSON 文本模式**，
   把模型吐的 JSON 对象合成一个 tool_call 返回，调用方拿到的结构不变。
+
+**思维链（ADR-8）**：流式解析在协议层就把 `delta.reasoning_content` / `delta.reasoning`
+分流成 `LlmStreamChunk.reasoning`，**永远不混进 content** —— 这是「思考不污染正文」这条
+硬红线在最上游的落点。`call_deepseek_stream_chunks` 是拿到两条流的入口；老的
+`call_deepseek_stream` 保持只吐正文字符串，签名与语义一字不变。
+
+非流式的三个入口**有意继续丢弃** reasoning：它们只服务记忆抽取 / 摘要 / 情绪 / 输出契约
+这些内部任务，思考对它们是纯噪声，接住反而要给每个调用点加处理分支。
 """
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any, AsyncGenerator
 
 import httpx
@@ -30,7 +39,7 @@ from app.services.llm.errors import (
     translate_http_error,
     translate_request_error,
 )
-from app.services.llm.providers import PREFILL_DEEPSEEK_BETA
+from app.services.llm.providers import PREFILL_DEEPSEEK_BETA, build_reasoning_params
 from app.services.llm.types import LlmConfig
 
 logger = logging.getLogger(__name__)
@@ -185,15 +194,44 @@ async def _post_json(cfg: LlmConfig, url: str, payload: dict, op: str) -> dict:
         raise _fail(exc, cfg, op) from exc
 
 
-async def _stream_content(
+@dataclass(frozen=True)
+class LlmStreamChunk:
+    """流式响应的一个增量。**两条流互斥**：一个 chunk 要么是正文、要么是思考。
+
+    分开传是「思考不污染正文」的协议层保证（ADR-8）：调用方拿到的 `content` 里
+    结构性地不可能混进原生思考，无需在下游再过滤一遍。
+    """
+
+    content: str = ""
+    reasoning: str = ""
+
+
+# 原生思考在流式 delta 里的字段名。各家不统一：DeepSeek / GLM / Kimi / 百炼用
+# `reasoning_content`，OpenRouter 用 `reasoning`。两个都读，先到先得。
+_REASONING_DELTA_KEYS = ("reasoning_content", "reasoning")
+
+
+def _extract_reasoning_delta(delta: dict) -> str:
+    for key in _REASONING_DELTA_KEYS:
+        value = delta.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+async def _stream_chunks(
     cfg: LlmConfig,
     url: str,
     payload: dict,
     op: str,
     *,
     tool_call_acc: dict | None = None,
-) -> AsyncGenerator[str, None]:
-    """公共 SSE 解析：逐块 yield `delta.content`，可选累积 `delta.tool_calls`。"""
+) -> AsyncGenerator[LlmStreamChunk, None]:
+    """公共 SSE 解析：逐块 yield `LlmStreamChunk`，可选累积 `delta.tool_calls`。
+
+    同一个 delta 里 content 与 reasoning 都非空时（少见但合法）分两个 chunk 吐出，
+    保证「一个 chunk 只属于一条流」这个不变量。
+    """
     client = _client_for(url)
     try:
         async with client.stream(
@@ -212,15 +250,34 @@ async def _stream_content(
                 try:
                     data = json.loads(data_str)
                     delta = data["choices"][0].get("delta", {})
+                    reasoning = _extract_reasoning_delta(delta)
+                    if reasoning:
+                        yield LlmStreamChunk(reasoning=reasoning)
                     content = delta.get("content", "")
                     if content:
-                        yield content
+                        yield LlmStreamChunk(content=content)
                     if tool_call_acc is not None and delta.get("tool_calls"):
                         _accumulate_tool_call_deltas(tool_call_acc, delta["tool_calls"])
                 except (json.JSONDecodeError, KeyError, IndexError):
                     continue
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _fail(exc, cfg, op) from exc
+
+
+async def _stream_content(
+    cfg: LlmConfig,
+    url: str,
+    payload: dict,
+    op: str,
+    *,
+    tool_call_acc: dict | None = None,
+) -> AsyncGenerator[str, None]:
+    """只要正文的薄包装（丢弃思考）。给不关心思考的调用路径用。"""
+    async for chunk in _stream_chunks(
+        cfg, url, payload, op, tool_call_acc=tool_call_acc
+    ):
+        if chunk.content:
+            yield chunk.content
 
 
 # ── 入口 1：非流式文本 ────────────────────────────────────────────
@@ -413,7 +470,7 @@ def _accumulate_tool_call_deltas(acc: dict, deltas: list) -> None:
             slot["function"]["arguments"] += fn["arguments"]
 
 
-async def call_deepseek_stream(
+async def call_deepseek_stream_chunks(
     messages: list[dict],
     temperature: float = 0.7,
     max_tokens: int = 2000,
@@ -422,15 +479,16 @@ async def call_deepseek_stream(
     presence_penalty: float | None = None,
     tools: list[dict] | None = None,
     tool_calls_out: list | None = None,
+    reasoning_effort: str | None = None,
     cfg: LlmConfig | None = None,
-) -> AsyncGenerator[str, None]:
-    """流式调用，逐 token 返回回复内容。
+) -> AsyncGenerator[LlmStreamChunk, None]:
+    """流式调用，逐块返回 `LlmStreamChunk`（正文与思考**分开**，ADR-8）。
 
-    传入 `tools` 时启用 function calling；`tool_calls_out` 若给了一个 list，
-    流结束后会被填入本次累积好的 tool_calls（单次调用同时拿 content + tool_call）。
+    与 `call_deepseek_stream` 是同一个请求，只是不丢弃思考。聊天主回复走这个入口，
+    别的调用点用老的字符串版即可。
 
-    供应商不支持 tools 时不下发 `tools` 字段并打 WARNING —— 流式主回复没有 JSON 文本
-    降级的余地（正文要原样呈现给用户，不能塞进 JSON 里）。
+    `reasoning_effort`（`auto`/`minimum`/…/`maximum`）经 `build_reasoning_params` 翻译成
+    当前供应商能吃的字段；**不支持的供应商翻译成空 dict = 什么都不发，不报错**。
     """
     resolved = _resolve(cfg)
     payload = _payload(
@@ -439,6 +497,25 @@ async def call_deepseek_stream(
         top_p=top_p, frequency_penalty=frequency_penalty,
         presence_penalty=presence_penalty,
     )
+    if reasoning_effort:
+        params = build_reasoning_params(
+            resolved.reasoning_style, reasoning_effort,
+            max_tokens=max_tokens, stream=True,
+        )
+        if params:
+            payload.update(params)
+            logger.info(
+                "[核心] reasoning effort=%s → %s（provider=%s style=%s）",
+                reasoning_effort, sorted(params), resolved.provider,
+                resolved.reasoning_style,
+            )
+        elif reasoning_effort != "auto" and not resolved.supports_reasoning:
+            # 不静默：用户在设置里明确调了档位，但这家供应商没有可发的字段。
+            logger.warning(
+                "[核心] provider=%s 不支持指定思考强度，本次不下发 reasoning 参数（%s）",
+                resolved.provider, resolved.describe(),
+            )
+
     use_tools = bool(tools) and resolved.supports_tools
     if tools and not resolved.supports_tools:
         logger.warning(
@@ -451,14 +528,48 @@ async def call_deepseek_stream(
 
     tc_acc: dict = {}
     try:
-        async for content in _stream_content(
+        async for chunk in _stream_chunks(
             resolved, _chat_url(resolved), payload, "流式调用",
             tool_call_acc=tc_acc if use_tools else None,
         ):
-            yield content
+            yield chunk
     finally:
         if tool_calls_out is not None and tc_acc:
             tool_calls_out.extend(tc_acc[k] for k in sorted(tc_acc))
+
+
+async def call_deepseek_stream(
+    messages: list[dict],
+    temperature: float = 0.7,
+    max_tokens: int = 2000,
+    top_p: float | None = None,
+    frequency_penalty: float | None = None,
+    presence_penalty: float | None = None,
+    tools: list[dict] | None = None,
+    tool_calls_out: list | None = None,
+    reasoning_effort: str | None = None,
+    cfg: LlmConfig | None = None,
+) -> AsyncGenerator[str, None]:
+    """流式调用，逐 token 返回回复内容。
+
+    传入 `tools` 时启用 function calling；`tool_calls_out` 若给了一个 list，
+    流结束后会被填入本次累积好的 tool_calls（单次调用同时拿 content + tool_call）。
+
+    供应商不支持 tools 时不下发 `tools` 字段并打 WARNING —— 流式主回复没有 JSON 文本
+    降级的余地（正文要原样呈现给用户，不能塞进 JSON 里）。
+
+    原生思考（若有）在这里被**丢弃**；要接住它用 `call_deepseek_stream_chunks`。
+    """
+    async for chunk in call_deepseek_stream_chunks(
+        messages,
+        temperature=temperature, max_tokens=max_tokens,
+        top_p=top_p, frequency_penalty=frequency_penalty,
+        presence_penalty=presence_penalty,
+        tools=tools, tool_calls_out=tool_calls_out,
+        reasoning_effort=reasoning_effort, cfg=cfg,
+    ):
+        if chunk.content:
+            yield chunk.content
 
 
 # ── 入口 4：前缀续写（能力降级的主战场）─────────────────────────
@@ -536,6 +647,8 @@ def describe_current_config() -> dict[str, Any]:
         "profile_name": cfg.profile_name,
         "supports_tools": cfg.supports_tools,
         "supports_prefill": cfg.supports_prefill,
+        "supports_reasoning": cfg.supports_reasoning,
+        "supports_reasoning_effort": cfg.supports_reasoning_effort,
         "has_key": cfg.has_key,
         "masked_key": cfg.masked_key,
     }

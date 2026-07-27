@@ -91,6 +91,24 @@ def mock_external(monkeypatch):
 # ─── DeepSeek 默认 mock（返回简单 token / JSON） ───────────────────
 
 
+def as_chunks(*tokens, reasoning=()):
+    """把 token 列表包成 `call_deepseek_stream_chunks` 的返回形状（ADR-8）。
+
+    `chat_service` 消费的是 `LlmStreamChunk`（正文与思考分开传），因此凡是 mock 主回复
+    流式的地方都要产 chunk 而不是裸字符串。`reasoning=` 里的块先于正文吐出——原生推理
+    模型就是这个顺序（先想完再写）。
+    """
+    from app.services.llm_service import LlmStreamChunk
+
+    async def _emit(*args, **kwargs):
+        for r in reasoning:
+            yield LlmStreamChunk(reasoning=r)
+        for t in tokens:
+            yield LlmStreamChunk(content=t)
+
+    return _emit
+
+
 def _default_json_response(messages):
     """根据 prompt 内容猜测应该返回什么 JSON。"""
     last = messages[-1].get("content", "") if messages else ""
@@ -120,7 +138,11 @@ def mock_deepseek_normal(monkeypatch):
 
     # call_deepseek_stream 各 use site
     monkeypatch.setattr("app.services.llm_service.call_deepseek_stream", _emit_tokens)
-    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream", _emit_tokens)
+    # chat_service 消费 chunk 版（ADR-8：正文与思考分开传）
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks("你", "好", "！"),
+    )
 
     # call_deepseek_non_stream 各 use site
     monkeypatch.setattr("app.services.llm_service.call_deepseek_non_stream", _emit_json)
@@ -138,12 +160,21 @@ def mock_deepseek_interrupt_after_2(monkeypatch):
         yield "好"
         raise RuntimeError("simulated stream interrupt")
 
+    async def _emit_chunks_then_raise(*args, **kwargs):
+        from app.services.llm_service import LlmStreamChunk
+        yield LlmStreamChunk(content="你")
+        yield LlmStreamChunk(content="好")
+        raise RuntimeError("simulated stream interrupt")
+
     async def _emit_json(*args, **kwargs):
         messages = kwargs.get("messages") or (args[0] if args else [])
         return _default_json_response(messages)
 
     monkeypatch.setattr("app.services.llm_service.call_deepseek_stream", _emit_then_raise)
-    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream", _emit_then_raise)
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        _emit_chunks_then_raise,
+    )
     monkeypatch.setattr("app.services.llm_service.call_deepseek_non_stream", _emit_json)
     monkeypatch.setattr("app.services.langgraph.nodes.call_deepseek_non_stream", _emit_json, raising=False)
     monkeypatch.setattr("app.services.emotion_service.call_deepseek_non_stream", _emit_json)

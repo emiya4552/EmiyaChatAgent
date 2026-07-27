@@ -45,6 +45,7 @@ def config_from_profile(profile: LlmProfile) -> LlmConfig:
         timeout=float(profile.timeout_seconds),
         supports_tools=supports_tools,
         prefill_style=spec.prefill_style,
+        reasoning_style=spec.reasoning_style,
         source=SOURCE_PROFILE,
         profile_id=str(profile.id),
         profile_name=profile.name,

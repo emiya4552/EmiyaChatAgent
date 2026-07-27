@@ -22,6 +22,7 @@ from app.models.llm_profile import LlmProfile
 from app.services import llm_service
 from app.services.llm.context import current_llm_config
 from app.services.llm.resolver import resolve_llm_config
+from app.services.llm_service import LlmStreamChunk
 
 FAKE_KEY = "sk-fake-abcdefghijklmnop"
 OTHER_KEY = "sk-fake-zyxwvutsrqponmlk"
@@ -553,9 +554,9 @@ async def test_chat_uses_conversation_profile(
         seen["model"] = cfg.model
         seen["provider"] = cfg.provider
         seen["profile_name"] = cfg.profile_name
-        yield "ok"
+        yield LlmStreamChunk(content="ok")
 
-    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream", _capture)
+    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream_chunks", _capture)
 
     res = await client.post(
         f"/api/v1/conversations/{test_conversation.id}/chat",
@@ -577,9 +578,9 @@ async def test_chat_falls_back_to_env_without_profile(
 
     async def _capture(*args, **kwargs):
         seen["source"] = current_llm_config().source
-        yield "ok"
+        yield LlmStreamChunk(content="ok")
 
-    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream", _capture)
+    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream_chunks", _capture)
     res = await client.post(
         f"/api/v1/conversations/{test_conversation.id}/chat",
         json={"content": "你好", "reply_length": "short"},
@@ -599,9 +600,9 @@ async def test_profile_sampling_defaults_apply_to_chat(
 
     async def _capture(*args, **kwargs):
         seen.update(kwargs)
-        yield "ok"
+        yield LlmStreamChunk(content="ok")
 
-    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream", _capture)
+    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream_chunks", _capture)
     await client.post(
         f"/api/v1/conversations/{test_conversation.id}/chat",
         json={"content": "你好", "reply_length": "short"},
@@ -625,9 +626,9 @@ async def test_conversation_sampling_beats_profile(
 
     async def _capture(*args, **kwargs):
         seen.update(kwargs)
-        yield "ok"
+        yield LlmStreamChunk(content="ok")
 
-    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream", _capture)
+    monkeypatch.setattr("app.services.chat_service.call_deepseek_stream_chunks", _capture)
     await client.post(
         f"/api/v1/conversations/{test_conversation.id}/chat",
         json={"content": "你好", "reply_length": "short"},

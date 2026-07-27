@@ -2,6 +2,7 @@
 """聊天业务逻辑 — 分析 graph + 真流式回复生成。"""
 import json
 import logging
+import time
 from typing import AsyncGenerator
 from uuid import UUID
 
@@ -20,7 +21,7 @@ from app.services.langgraph.state import ChatState
 from app.services.llm.context import bind_llm_config, reset_llm_config
 from app.services.llm.resolver import resolve_llm_config
 from app.services.llm.types import LlmConfig
-from app.services.llm_service import call_deepseek_stream
+from app.services.llm_service import call_deepseek_stream_chunks
 from app.services.output_contracts import (
     build_contract_sse,
     compile_contract,
@@ -31,7 +32,12 @@ from app.services.output_contracts import (
     strict_available,
 )
 from app.services.prompt_renderer import DEFAULT_TEMPLATE_BLOCKS
-from app.services.token_budget import resolve_reply_max_tokens
+from app.services.reasoning import (
+    ReasoningStreamSplitter,
+    resolve_reasoning_config,
+    resolve_source,
+)
+from app.services.token_budget import annotate_reasoning_usage, resolve_reply_max_tokens
 from app.utils.exceptions import AppException
 
 logger = logging.getLogger(__name__)
@@ -64,6 +70,45 @@ def _build_mvu_browser_sync(final_state: dict) -> dict | None:
         "raw_reply": final_state.get("assistant_reply") or "",
         "double_ai_ops": final_state.get("mvu_double_ai_ops") or [],
     }
+
+
+def _stash_reasoning(
+    final_state: dict,
+    reasoning_buffer: list[str],
+    native: bool,
+    splitter: ReasoningStreamSplitter | None,
+    started_at: float | None,
+) -> None:
+    """把本轮接住的思考挂到 state 上，交给 `node_post_process` 落 `Message.data`。
+
+    没接到思考就一个字段都不写 —— 存量会话与普通对话的 `Message.data` 保持 NULL，
+    行为与改造前完全一致（零迁移）。
+    """
+    text = "".join(reasoning_buffer)
+    if not text.strip():
+        return
+    final_state["reasoning"] = text
+    final_state["reasoning_source"] = resolve_source(
+        has_native=native, has_parsed=bool(splitter and splitter.had_reasoning)
+    )
+    if started_at is not None:
+        final_state["reasoning_duration_ms"] = int((time.monotonic() - started_at) * 1000)
+
+
+def _reasoning_sse_fields(final_state: dict, cfg) -> dict:
+    """`message_done` 里的 reasoning 字段（无思考时返回空 dict，事件形状不变）。"""
+    text = final_state.get("reasoning") or ""
+    if not text:
+        return {}
+    fields = {
+        "reasoning": text,
+        "reasoning_source": final_state.get("reasoning_source"),
+        "reasoning_auto_expand": bool(cfg.auto_expand),
+    }
+    duration = final_state.get("reasoning_duration_ms")
+    if duration is not None:
+        fields["reasoning_duration_ms"] = duration
+    return fields
 
 
 async def process_chat(
@@ -369,26 +414,94 @@ async def _process_chat_inner(
         mvu_tool_meta["mvu_update_entries"],
     )
 
+    # ── 思维链承接层（ADR-8）──────────────────────────────────────
+    # **这里是全仓唯一的 reasoning 剥离点**。下游（输出契约 / MVU 解析 / display 正则 /
+    # 记忆 / 摘要 / 情绪 / 落库）全都读 final_state["assistant_reply"]，只要思考文本从来
+    # 没进过 buffer，那条硬红线就是结构性成立的，而不是靠每个下游各自再过滤一遍。
+    #   · 原生通道：delta.reasoning_content → LlmStreamChunk.reasoning，压根不进 content。
+    #   · 标签通道：ReasoningStreamSplitter 增量把 <prefix>…<suffix> 从 content 里切开。
+    reasoning_cfg = resolve_reasoning_config(account_config, chat_config)
+    reasoning_buffer: list[str] = []
+    native_reasoning = False
+    splitter = (
+        ReasoningStreamSplitter(reasoning_cfg.parse_prefix, reasoning_cfg.parse_suffix)
+        if reasoning_cfg.parse_active
+        else None
+    )
+    reasoning_started_at: float | None = None
+
+    async def _emit_reasoning(delta: str):
+        """把思考增量单独下发。**绝不走 message_delta**（决策 7：不流进正文气泡）。"""
+        nonlocal reasoning_started_at
+        if reasoning_started_at is None:
+            reasoning_started_at = time.monotonic()
+        reasoning_buffer.append(delta)
+        payload = {"content": delta}
+        await _broadcast(conversation_id, "reasoning_delta", payload)
+        return f"event: reasoning_delta\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
     try:
-        async for token in call_deepseek_stream(
+        async for chunk in call_deepseek_stream_chunks(
             messages=messages,
             temperature=llm_temperature,
             max_tokens=dynamic_max_tokens,
             top_p=llm_top_p,
             frequency_penalty=llm_frequency_penalty,
             presence_penalty=llm_presence_penalty,
+            reasoning_effort=(
+                reasoning_cfg.effort
+                if (reasoning_cfg.enabled and reasoning_cfg.request)
+                else None
+            ),
         ):
+            if chunk.reasoning:
+                if reasoning_cfg.enabled:
+                    native_reasoning = True
+                    yield await _emit_reasoning(chunk.reasoning)
+                # 承接层关掉时原生思考照旧丢弃（改造前的行为）。
+                continue
+
+            token = chunk.content
+            if splitter is not None:
+                token, thought = splitter.feed(token)
+                if thought:
+                    yield await _emit_reasoning(thought)
+            if not token:
+                continue
+
             buffer.append(token)
             # strict：草稿不流式暴露；前端只看阶段状态，最终一次性替换（ADR-1g）。
             if not strict_active:
                 yield f"event: message_delta\ndata: {json.dumps({'content': token}, ensure_ascii=False)}\n\n"
                 await _broadcast(conversation_id, "message_delta", {"content": token})
 
+        # 冲刷 splitter 回退的尾巴（分块边界上可能压着半个标签）。
+        if splitter is not None:
+            tail, thought = splitter.finish()
+            if thought:
+                yield await _emit_reasoning(thought)
+            if tail:
+                buffer.append(tail)
+                if not strict_active:
+                    yield f"event: message_delta\ndata: {json.dumps({'content': tail}, ensure_ascii=False)}\n\n"
+                    await _broadcast(conversation_id, "message_delta", {"content": tail})
+            if splitter.unterminated:
+                # 模型写了开标签却没闭合 → 整段算思考、正文为空。对应 ST 的
+                # 「消息只有思考没正文」，下方空回复分支会给用户可读提示。
+                logger.warning(
+                    "[核心] reasoning 标签未闭合 conv=%s prefix=%r —— 本轮正文为空",
+                    conversation_id, reasoning_cfg.parse_prefix,
+                )
+
     except Exception as e:
         logger.error(f"流式生成中断: {e}")
         partial_message_id: str | None = None
         if buffer:
             final_state["assistant_reply"] = "".join(buffer) + "[流式中断]"
+            _stash_reasoning(
+                final_state, reasoning_buffer, native_reasoning,
+                splitter, reasoning_started_at,
+            )
             try:
                 interrupt_result = await node_post_process(final_state)
                 partial_message_id = interrupt_result.get("assistant_message_id")
@@ -412,12 +525,39 @@ async def _process_chat_inner(
     )
 
     final_state["assistant_reply"] = "".join(buffer)
+    _stash_reasoning(
+        final_state, reasoning_buffer, native_reasoning, splitter, reasoning_started_at,
+    )
+    _reasoning_text = final_state.get("reasoning") or ""
+    if _reasoning_text:
+        logger.info(
+            "[核心] reasoning 接住 conv=%s source=%s chars=%s blocks=%s 正文chars=%s",
+            conversation_id, final_state.get("reasoning_source"), len(_reasoning_text),
+            splitter.blocks if splitter else 0, len(final_state["assistant_reply"]),
+        )
 
     logger.info(f"LLM 原始回复 (conv={conversation_id}):\n{final_state['assistant_reply']}")
 
     if not buffer:
-        yield f"event: message_delta\ndata: {json.dumps({'content': '[没有收到回复]'}, ensure_ascii=False)}\n\n"
-        yield f"event: message_done\ndata: {json.dumps({'message_id': '', 'conversation_id': str(conversation_id), 'new_memories': 0}, ensure_ascii=False)}\n\n"
+        # 思考吃光了 response token 配额 → 正文为空。这是 ST 官方列的头号常见问题，
+        # 给一句可操作的提示，而不是让用户对着「[没有收到回复]」猜。
+        if _reasoning_text:
+            _hint = (
+                f"[模型只输出了思考过程（{len(_reasoning_text)} 字），没有写正文]\n"
+                "思考会占用输出 token 配额。可以调高「Token 预算 → 输出上限」"
+                "或把「思维链 → 思考强度」降一档再试。"
+            )
+        else:
+            _hint = "[没有收到回复]"
+        yield f"event: message_delta\ndata: {json.dumps({'content': _hint}, ensure_ascii=False)}\n\n"
+        _empty_done: dict = {
+            "message_id": "",
+            "conversation_id": str(conversation_id),
+            "new_memories": 0,
+        }
+        if _reasoning_text:
+            _empty_done.update(_reasoning_sse_fields(final_state, reasoning_cfg))
+        yield f"event: message_done\ndata: {json.dumps(_empty_done, ensure_ascii=False)}\n\n"
         return
 
     # 5.5 尾部模板续写通过输出契约执行器统一处理。
@@ -551,6 +691,9 @@ async def _process_chat_inner(
             or ""
         ),
     }
+    # ADR-8：思维链随 message_done 透出（前端渲染成气泡上方的折叠块）。
+    # 无思考时这几个键完全不出现 —— 普通对话的事件形状与改造前一字不差。
+    msg_done_data.update(_reasoning_sse_fields(final_state, reasoning_cfg))
     if affinity_score is not None:
         msg_done_data["affinity_score"] = affinity_score
     # ADR-0019：情绪后置到 post_process，随 message_done 透出（emoji 在回合结束时更新）
@@ -572,7 +715,12 @@ async def _process_chat_inner(
     )
     # ADR-0008c 阶段1：附加 down-channel（仅 MVU_BROWSER_RUNTIME on 时存在）
     if final_state.get("token_budget_report"):
-        msg_done_data["token_budget"] = final_state["token_budget_report"]
+        # ADR-8：回填「思考吃了多少输出配额」实测值（生成前算不出来）。
+        msg_done_data["token_budget"] = annotate_reasoning_usage(
+            final_state["token_budget_report"],
+            reasoning_text=final_state.get("reasoning") or "",
+            reply_text=final_state.get("assistant_reply") or "",
+        )
     # ADR-1f 稳定诊断结构：tail 契约在此按 initial/final 组装；full_document 由
     # node_post_process 在双视图之后执行并产出诊断，覆盖此处对 raw reply 的诊断。
     if output_contract.active:

@@ -42,6 +42,7 @@ def env_llm_config() -> LlmConfig:
         timeout=float(settings.DEEPSEEK_TIMEOUT),
         supports_tools=spec.supports_tools,
         prefill_style=spec.prefill_style,
+        reasoning_style=spec.reasoning_style,
         source=SOURCE_ENV,
     )
 

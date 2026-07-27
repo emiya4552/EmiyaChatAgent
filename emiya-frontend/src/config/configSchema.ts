@@ -51,6 +51,7 @@ export const GROUP = {
   TOKEN_BUDGET: 'token_budget',
   WORLDBOOK: 'worldbook',
   OUTPUT_CONTRACT_EXEC: 'output_contract_exec',
+  REASONING: 'reasoning',
   // 以下为账户 / 对话列层（不在后端 chat_config registry，前端独有分组）
   EMOTION: 'emotion',
   OUTPUT_CONTRACT_DETECT: 'output_contract_detect',
@@ -66,6 +67,7 @@ export const CONFIG_GROUPS: Record<string, ConfigGroup> = {
   [GROUP.TOKEN_BUDGET]: { id: GROUP.TOKEN_BUDGET, label: 'Token 预算' },
   [GROUP.WORLDBOOK]: { id: GROUP.WORLDBOOK, label: '世界书注入' },
   [GROUP.OUTPUT_CONTRACT_EXEC]: { id: GROUP.OUTPUT_CONTRACT_EXEC, label: '可见输出格式契约' },
+  [GROUP.REASONING]: { id: GROUP.REASONING, label: '思维链 (CoT)' },
   [GROUP.EMOTION]: { id: GROUP.EMOTION, label: '情感分析' },
   [GROUP.OUTPUT_CONTRACT_DETECT]: { id: GROUP.OUTPUT_CONTRACT_DETECT, label: '输出格式识别' },
   [GROUP.MVU]: { id: GROUP.MVU, label: 'MVU 兼容' },
@@ -117,6 +119,25 @@ export const CHAT_CONFIG_META: ChatConfigMeta[] = [
   { key: 'output_contract_allow_full_rewrite', group: GROUP.OUTPUT_CONTRACT_EXEC, advanced: true, inheritable: true },
   { key: 'output_contract_strict_fallback', group: GROUP.OUTPUT_CONTRACT_EXEC, advanced: true, inheritable: true },
   { key: 'output_contract_require_confirmed', group: GROUP.OUTPUT_CONTRACT_EXEC, advanced: true, inheritable: true },
+  // 思维链承接（ADR-8，全部 inheritable：null=继承账户默认）
+  // 解析标签是会话级的：每张卡自己定（真实卡用 <draft_notes>，不是 <think>）。
+  { key: 'reasoning_enabled', group: GROUP.REASONING, advanced: false, inheritable: true },
+  { key: 'reasoning_effort', group: GROUP.REASONING, advanced: false, inheritable: true },
+  { key: 'reasoning_auto_parse', group: GROUP.REASONING, advanced: true, inheritable: true },
+  { key: 'reasoning_parse_prefix', group: GROUP.REASONING, advanced: true, inheritable: true },
+  { key: 'reasoning_parse_suffix', group: GROUP.REASONING, advanced: true, inheritable: true },
+  { key: 'reasoning_add_to_prompts', group: GROUP.REASONING, advanced: true, inheritable: true },
+  { key: 'reasoning_max_additions', group: GROUP.REASONING, advanced: true, inheritable: true },
+]
+
+/** 思考强度档位（→ 后端 REASONING_EFFORTS）。auto = 不下发参数，交给供应商默认。 */
+export const REASONING_EFFORT_OPTIONS = [
+  { label: '自动（供应商默认）', value: 'auto' },
+  { label: '最少', value: 'minimum' },
+  { label: '低', value: 'low' },
+  { label: '中', value: 'medium' },
+  { label: '高', value: 'high' },
+  { label: '最多', value: 'maximum' },
 ]
 
 /** 对照快照：{key: [group, advanced, inheritable]}，与后端 EXPECTED_SCHEMA 的前三项对齐。 */

@@ -179,3 +179,37 @@ def build_token_budget_report(
             "cap": int(worldbook_budget.get("cap") or 0),
         },
     }
+
+
+def annotate_reasoning_usage(
+    report: dict[str, Any] | None,
+    *,
+    reasoning_text: str,
+    reply_text: str,
+) -> dict[str, Any] | None:
+    """给预算报告补一段「本轮思考吃了多少输出配额」（ADR-8）。
+
+    思考与正文**共享 `reserved_output`**，这是 ST 官方列的头号常见问题（思考吃光配额 →
+    正文被截断或为空）。报告在 `node_build_prompt` 里生成，那时还不知道模型会想多久，
+    所以只能等生成完在这里回填实测值。
+
+    `exhausted=True` 表示思考 + 正文已顶到输出上限，前端据此提示用户调高上限或降档。
+    无思考时原样返回，报告形状不变。
+    """
+    if not report or not reasoning_text:
+        return report
+    reasoning_tokens = count_text_tokens(reasoning_text)
+    reply_tokens = count_text_tokens(reply_text)
+    reserved = int(report.get("reserved_output") or 0)
+    used = reasoning_tokens + reply_tokens
+    return {
+        **report,
+        "reasoning": {
+            "reasoning_tokens": reasoning_tokens,
+            "reply_tokens": reply_tokens,
+            "output_used": used,
+            "output_reserved": reserved,
+            "output_remaining": max(0, reserved - used),
+            "exhausted": reserved > 0 and used >= reserved,
+        },
+    }
