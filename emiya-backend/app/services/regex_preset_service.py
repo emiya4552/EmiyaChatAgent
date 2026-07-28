@@ -184,3 +184,30 @@ async def get_prompt_only_scripts(
         s for s in rp.scripts
         if not s.get("disabled", False) and s.get("promptOnly", False)
     ]
+
+
+async def get_effective_reply_scripts(
+    db: AsyncSession,
+    conv,
+) -> list[dict]:
+    """加载对话当前生效的全部 AI_OUTPUT 阶段正则脚本（不按视图过滤）。
+
+    优先级与既有消息管线一致：``conv.regex_preset_id`` >
+    ``preset.regex_preset_id`` > 空。disabled 和 promptOnly/markdownOnly 的视图划分由消费方
+    处理；这里返回原始脚本列表，供正文双管线与 reasoning 标签探针共享同一来源。
+    """
+    regex_preset_id = conv.regex_preset_id
+    if regex_preset_id is None and conv.preset_id:
+        from app.models.preset import Preset
+        result = await db.execute(select(Preset).where(Preset.id == conv.preset_id))
+        preset = result.scalar_one_or_none()
+        if preset:
+            regex_preset_id = preset.regex_preset_id
+
+    if regex_preset_id is None:
+        return []
+
+    rp = await get_regex_preset(db, regex_preset_id)
+    if rp is None:
+        return []
+    return list(rp.scripts or [])

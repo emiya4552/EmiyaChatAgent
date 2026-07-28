@@ -314,6 +314,8 @@ ACCOUNT_CONFIG_ITEMS: tuple[AccountConfigItem, ...] = (
     AccountConfigItem("reasoning_parse_prefix", Group.REASONING, True, "str", default="<think>"),
     AccountConfigItem("reasoning_parse_suffix", Group.REASONING, True, "str", default="</think>"),
     AccountConfigItem("reasoning_auto_expand", Group.REASONING, True, "bool", default=False),
+    # ST Show Hidden：供应商不回传思考正文时仍记录首 token 等待时长。纯账户显示偏好，默认关。
+    AccountConfigItem("reasoning_show_hidden", Group.REASONING, True, "bool", default=False),
     # ⚠️ 回灌**默认关**：ST 官方与多数供应商都不建议在多轮对话里把 CoT 送回模型。
     AccountConfigItem("reasoning_add_to_prompts", Group.REASONING, True, "bool", default=False),
     AccountConfigItem("reasoning_max_additions", Group.REASONING, True, "int",

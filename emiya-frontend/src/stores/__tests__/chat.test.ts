@@ -4,6 +4,7 @@ import { setActivePinia, createPinia } from 'pinia'
 // Mock api/chat 必须在 import store 之前
 vi.mock('../../api/chat', () => ({
   sendMessage: vi.fn(),
+  continueMessage: vi.fn(),
   watchLive: vi.fn(),
   fetchMessages: vi.fn(),
 }))
@@ -232,5 +233,43 @@ describe('useChatStore 思维链承接（ADR-8）', () => {
     const ai = store.messages[0]
     expect(ai.content).toBe('正')
     expect(ai.reasoning).toBe('旁观到的思考')
+  })
+})
+
+describe('useChatStore.continueMessage（P3）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+  })
+
+  it('在原 assistant 上追加正文和 reasoning，不 push 新楼层', () => {
+    const store = useChatStore()
+    store.messages.push({
+      id: 'assistant-1', conversation_id: 'conv-1', role: 'assistant',
+      content: '第一段。', reasoning: '原思考', created_at: '2026-01-01T00:00:00Z',
+    })
+    let cb: any = null
+    ;(chatApi.continueMessage as any).mockImplementation(
+      (_c: string, _r: string, callbacks: any) => {
+        cb = callbacks
+        return new AbortController()
+      },
+    )
+
+    store.continueMessage('conv-1', 'short')
+    expect(store.messages).toHaveLength(1)
+    cb.onReasoning('新思考')
+    cb.onToken('第二段。')
+    expect(store.messages[0].content).toBe('第一段。第二段。')
+    expect(store.messages[0].reasoning).toBe('原思考\n\n新思考')
+
+    cb.onDone({
+      message_id: 'assistant-1', conversation_id: 'conv-1',
+      final_content: '第一段。第二段。', final_display_content: '第一段。第二段。',
+      reasoning: '原思考\n\n新思考', reasoning_source: 'mixed',
+    })
+    expect(store.messages).toHaveLength(1)
+    expect(store.messages[0].id).toBe('assistant-1')
+    expect(store.messages[0].reasoning_streaming).toBe(false)
   })
 })

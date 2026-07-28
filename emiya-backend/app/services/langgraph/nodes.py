@@ -24,6 +24,8 @@ from app.services.reasoning import (
     read_message_reasoning,
     resolve_reasoning_config,
 )
+from app.services.reasoning_context import get_conversation_reasoning_scripts
+from app.services.regex_processor import RegexProcessor
 
 
 def _render_content(content: str, scope: dict | None, run_ejs: bool = True) -> str:
@@ -452,10 +454,17 @@ def _history_message_dict(message: Message) -> dict:
 
 
 def _reasoning_message_data(state: ChatState) -> dict | None:
-    """本轮 assistant 消息要落库的 `Message.data`（ADR-8）。无思考 → None（列保持 NULL）。"""
+    """本轮 assistant 消息要落库的 `Message.data`（ADR-8，唯一落库装配点）。"""
     text = state.get("reasoning") or ""
-    if not text:
+    hidden = bool(state.get("reasoning_hidden"))
+    if not text and not hidden:
         return None
+    if hidden and not text:
+        payload: dict = {"reasoning_hidden": True}
+        duration_ms = state.get("reasoning_duration_ms")
+        if duration_ms is not None:
+            payload["reasoning_duration_ms"] = int(duration_ms)
+        return payload
     return build_reasoning_payload(
         reasoning=text,
         source=state.get("reasoning_source") or SOURCE_PARSED,
@@ -581,9 +590,14 @@ async def node_prepare_history(state: ChatState) -> dict:
         reasoning_cfg = resolve_reasoning_config(
             state.get("account_config"), conv.chat_config
         )
-        history = apply_reasoning_to_history(
-            [_history_message_dict(m) for m in recent], reasoning_cfg
-        )
+        history_candidates = [_history_message_dict(m) for m in recent]
+        reasoning_scripts = await get_conversation_reasoning_scripts(db, conv)
+        for item in history_candidates:
+            if item.get("reasoning"):
+                item["reasoning"] = RegexProcessor.apply_reasoning_to_text(
+                    item["reasoning"], reasoning_scripts, view="prompt"
+                )
+        history = apply_reasoning_to_history(history_candidates, reasoning_cfg)
 
         return {
             "recent_messages": history,
@@ -1212,29 +1226,60 @@ async def node_post_process(state: ChatState) -> dict:
         state["mvu_update_diag"] = update_diag
         state["mvu_update_channel"] = update_channel
 
-        if processed_reply:
-            import uuid as _uuid
-            msg_id = _uuid.uuid4()
-            assistant_msg = Message(
-                id=msg_id,
-                conversation_id=conv_id, role="assistant", content=processed_reply,
-                display_content=display_reply,
-                # ADR-8：思维链落 data JSONB 的子键（不新增列 → 存量消息零迁移）。
-                # 没接到思考就保持 NULL，与改造前完全一致。
-                data=_reasoning_message_data(state),
-            )
-            db.add(assistant_msg)
-            # 立即把 UUID 返回给 SSE；不等 flush 后的 column default。
-            assistant_message_id = str(msg_id)
+        if processed_reply or state.get("reasoning"):
+            continuation_id = state.get("continuation_message_id")
+            if continuation_id:
+                target_result = await db.execute(
+                    select(Message).where(
+                        Message.id == continuation_id,
+                        Message.conversation_id == conv_id,
+                        Message.role == "assistant",
+                    )
+                )
+                assistant_msg = target_result.scalar_one_or_none()
+                if assistant_msg is None:
+                    raise ValueError("Continue 目标消息不存在")
+                assistant_msg.content = processed_reply
+                assistant_msg.display_content = display_reply
+                merged_data = dict(assistant_msg.data or {})
+                reasoning_data = _reasoning_message_data(state)
+                if reasoning_data:
+                    for key in (
+                        "reasoning", "reasoning_source", "reasoning_duration_ms",
+                        "reasoning_hidden",
+                    ):
+                        merged_data.pop(key, None)
+                    merged_data.update(reasoning_data)
+                assistant_msg.data = merged_data or None
+                db.add(assistant_msg)
+                assistant_message_id = str(assistant_msg.id)
+            else:
+                import uuid as _uuid
+                msg_id = _uuid.uuid4()
+                assistant_msg = Message(
+                    id=msg_id,
+                    conversation_id=conv_id, role="assistant", content=processed_reply,
+                    display_content=display_reply,
+                    # ADR-8：思维链落 data JSONB 的子键（不新增列 → 存量消息零迁移）。
+                    # 没接到思考就保持 NULL，与改造前完全一致。
+                    data=_reasoning_message_data(state),
+                )
+                db.add(assistant_msg)
+                # 立即把 UUID 返回给 SSE；不等 flush 后的 column default。
+                assistant_message_id = str(msg_id)
 
-            if state.get("is_first_round"):
-                if conv_for_pipeline and conv_for_pipeline.title is None:
-                    msg = state["user_message"]
-                    conv_for_pipeline.title = msg[:30] + ("..." if len(msg) > 30 else "")
-                    db.add(conv_for_pipeline)
+                if state.get("is_first_round"):
+                    if conv_for_pipeline and conv_for_pipeline.title is None:
+                        msg = state["user_message"]
+                        conv_for_pipeline.title = msg[:30] + ("..." if len(msg) > 30 else "")
+                        db.add(conv_for_pipeline)
 
         # 情感感知总开关：关闭时不写 EmotionRecord，也不更新好感度 delta。
-        emotion_enabled = bool(conv_for_pipeline and conv_for_pipeline.analyze_emotion)
+        emotion_enabled = bool(
+            conv_for_pipeline
+            and conv_for_pipeline.analyze_emotion
+            and not state.get("is_continuation")
+        )
 
         # ── 情绪与好感度感知 ──
         # 本段在回复后运行，因为好感度变化需要结合"用户本轮输入 + AI 刚写出的回复"。
@@ -1401,7 +1446,11 @@ async def node_post_process(state: ChatState) -> dict:
         await db.commit()
 
         persona_id = state.get("persona_id")
-        if persona_id and state.get("assistant_reply"):
+        if (
+            persona_id
+            and state.get("assistant_reply")
+            and not state.get("is_continuation")
+        ):
             try:
                 from datetime import datetime as dt
                 from app.services.relationship_service import get_or_create_relationship, update_affinity
@@ -1441,6 +1490,19 @@ async def node_post_process(state: ChatState) -> dict:
                 logger.warning(f"好感度/关系更新失败: {e}")
 
         new_count = 0
+        if state.get("is_continuation"):
+            return {
+                "new_memories_count": 0,
+                "assistant_message_id": assistant_message_id,
+                "affinity_delta": 0,
+                "affinity_reason": "",
+                "affinity_score": affinity_score_out,
+                "emotion": None,
+                "emotion_intensity": None,
+                "emotion_confidence": None,
+                "emotion_triggers": [],
+                "output_contract": state.get("output_contract_diag"),
+            }
         try:
             # 记忆提取不阻塞本轮响应；这里只判断是否达到触发间隔并投递后台任务。
             count_result = await db.execute(

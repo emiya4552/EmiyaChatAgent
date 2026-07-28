@@ -367,6 +367,16 @@
                       @update:value="(v: boolean) => saveAccountConfig({ reasoning_auto_expand: v })"
                     />
                   </n-form-item>
+                  <n-form-item label="显示隐藏思考耗时">
+                    <n-switch
+                      :value="reasoningShowHidden"
+                      :loading="savingAccount"
+                      @update:value="(v: boolean) => saveAccountConfig({ reasoning_show_hidden: v })"
+                    />
+                    <span class="switch-hint">
+                      <strong>默认关</strong>。供应商不返回思考文本时，仍显示请求到首个正文 token 的等待时间。
+                    </span>
+                  </n-form-item>
                   <n-form-item label="从正文解析思考标签">
                     <n-switch
                       :value="reasoningAutoParse"
@@ -855,6 +865,7 @@ const reasoningRequest = computed(() => accountConfig.value.reasoning_request ??
 const reasoningEffort = computed(() => accountConfig.value.reasoning_effort ?? 'auto')
 const reasoningAutoParse = computed(() => accountConfig.value.reasoning_auto_parse ?? true)
 const reasoningAutoExpand = computed(() => accountConfig.value.reasoning_auto_expand ?? false)
+const reasoningShowHidden = computed(() => accountConfig.value.reasoning_show_hidden ?? false)
 const reasoningAddToPrompts = computed(() => accountConfig.value.reasoning_add_to_prompts ?? false)
 const reasoningParsePrefix = computed(() => accountConfig.value.reasoning_parse_prefix ?? '<think>')
 const reasoningParseSuffix = computed(() => accountConfig.value.reasoning_parse_suffix ?? '</think>')
@@ -863,7 +874,7 @@ async function resetReasoning() {
   await saveAccountConfig({
     reasoning_enabled: null, reasoning_request: null, reasoning_effort: null,
     reasoning_auto_parse: null, reasoning_parse_prefix: null, reasoning_parse_suffix: null,
-    reasoning_auto_expand: null, reasoning_add_to_prompts: null,
+    reasoning_auto_expand: null, reasoning_show_hidden: null, reasoning_add_to_prompts: null,
     reasoning_max_additions: null, reasoning_prompt_prefix: null,
     reasoning_prompt_suffix: null, reasoning_prompt_separator: null,
   })

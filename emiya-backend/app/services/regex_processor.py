@@ -38,6 +38,17 @@ SUBSTITUTE_NONE = 0       # 不跑宏
 SUBSTITUTE_RAW = 1        # 跑宏，原值嵌入
 SUBSTITUTE_ESCAPED = 2    # 跑宏，对结果做正则转义后嵌入
 
+# SillyTavern regex placement（extensions/regex/engine.js）。这里只声明本仓实际消费的
+# 两档：AI_OUTPUT 正文与 REASONING 独立思考。placement=6 是 ST 卡的公开格式，不造私有键。
+AI_OUTPUT_PLACEMENT = 2
+REASONING_PLACEMENT = 6
+
+
+def script_affects_placement(script: dict, placement: int) -> bool:
+    """脚本是否显式作用于一个 ST placement。畸形 placement 安全视为不匹配。"""
+    values = script.get("placement") or []
+    return isinstance(values, list) and placement in values
+
 
 # ─── JS `$\`` / `$'`（前文 / 后文）：按字面处理，不做替换 ─────────────
 # 真 ST 的 regex 用**替换函数(callback)**，返回串按字面插入，`$\``/`$'` 不会被
@@ -430,6 +441,43 @@ class RegexProcessor:
                     script.get("scriptName", "?"),
                 )
         return result
+
+    @staticmethod
+    def apply_reasoning_to_text(
+        text: str,
+        scripts: list[dict],
+        *,
+        view: str,
+        macro_scope: dict | None = None,
+    ) -> str:
+        """对独立 reasoning 派生 display 或 prompt 视图，原始文本由调用方保留。
+
+        对齐正文双管线的 ST 标志语义：
+
+        - ``view="display"``：运行 ``promptOnly=false`` 的 placement=6 脚本；
+        - ``view="prompt"``：运行 ``markdownOnly=false`` 的 placement=6 脚本。
+
+        因而 markdownOnly / promptOnly 可表达只展示、只出站；两者都 false 时两边运行，
+        两者都 true 时两边都不运行。此函数不落库，保证切换正则后两种视图即时重算。
+        """
+        if view not in {"display", "prompt"}:
+            raise ValueError("reasoning regex view 必须是 display 或 prompt")
+
+        applicable = [
+            script
+            for script in scripts
+            if script_affects_placement(script, REASONING_PLACEMENT)
+            and (
+                not script.get("promptOnly", False)
+                if view == "display"
+                else not script.get("markdownOnly", False)
+            )
+        ]
+        return RegexProcessor.apply_reply_to_text(
+            text,
+            applicable,
+            macro_scope=macro_scope,
+        )
 
 
 def _should_apply(

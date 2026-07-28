@@ -19,7 +19,7 @@ from app.schemas.conversation import (
     RegexPresetSwitchRequest,
     GreetingSwitchRequest,
 )
-from app.schemas.message import MessageResponse
+from app.schemas.message import MessageResponse, MessageUpdateRequest
 from app.schemas.worldbook import AuthorNoteUpdate, WorldbookBindingUpdate
 from app.services.conversation_service import (
     apply_preset_to_conversation,
@@ -38,6 +38,7 @@ from app.services.mvu_runtime import (
     describe_conversation_mvu_state,
 )
 from app.services.mvu_runtime.opening import process_opening_message
+from app.services.message_service import update_assistant_message
 from app.utils.exceptions import NotFoundException
 
 logger = logging.getLogger(__name__)
@@ -314,7 +315,53 @@ async def list_messages(
         raise NotFoundException("对话不存在")
 
     messages = await get_conversation_messages(db, conversation_id, limit=limit, offset=offset)
-    return [MessageResponse.model_validate(m) for m in messages]
+    from app.services.reasoning_context import get_conversation_reasoning_scripts
+    from app.services.regex_processor import RegexProcessor
+
+    scripts = await get_conversation_reasoning_scripts(db, conv)
+    responses = [MessageResponse.model_validate(m) for m in messages]
+    for response in responses:
+        if response.reasoning is not None:
+            response.reasoning_display = RegexProcessor.apply_reasoning_to_text(
+                response.reasoning, scripts, view="display"
+            )
+    return responses
+
+
+@router.patch(
+    "/{conversation_id}/messages/{message_id}",
+    response_model=MessageResponse,
+)
+async def update_message(
+    conversation_id: UUID,
+    message_id: UUID,
+    request: MessageUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """更新 assistant 正文和/或独立 reasoning，并校验消息与对话归属。"""
+    conv = await get_conversation_by_id(db, conversation_id, current_user.id)
+    if conv is None:
+        raise NotFoundException("对话不存在")
+    message = await update_assistant_message(
+        db,
+        conv=conv,
+        message_id=message_id,
+        update=request,
+        account_config=current_user.account_config,
+    )
+    if message is None:
+        raise NotFoundException("消息不存在")
+    from app.services.reasoning_context import get_conversation_reasoning_scripts
+    from app.services.regex_processor import RegexProcessor
+
+    response = MessageResponse.model_validate(message)
+    if response.reasoning is not None:
+        scripts = await get_conversation_reasoning_scripts(db, conv)
+        response.reasoning_display = RegexProcessor.apply_reasoning_to_text(
+            response.reasoning, scripts, view="display"
+        )
+    return response
 
 
 @router.put("/{conversation_id}/regex-preset", response_model=ConversationResponse)

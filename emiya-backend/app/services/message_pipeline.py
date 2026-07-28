@@ -21,8 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.conversation import Conversation
 from app.services.macro_engine import MacroEngine
 from app.services.mvu_runtime.json_safe import make_json_safe
-from app.services.regex_processor import RegexProcessor
-from app.services.regex_preset_service import get_regex_preset
+from app.services.regex_processor import (
+    AI_OUTPUT_PLACEMENT,
+    RegexProcessor,
+    script_affects_placement,
+)
+from app.services.regex_preset_service import get_effective_reply_scripts
 
 logger = logging.getLogger(__name__)
 
@@ -316,34 +320,6 @@ def _apply_update_variable_to_scope(
     return mvu_scope
 
 
-async def _load_reply_scripts(db: AsyncSession, conv: Conversation) -> list[dict]:
-    """加载该 conv 当前生效的全部 AI_OUTPUT 阶段正则脚本（不按视图过滤）。
-
-    优先级：conv.regex_preset_id > preset.regex_preset_id。fallback 为空。
-    视图划分（promptOnly / markdownOnly）由 process_assistant_message_text 完成：
-      - prompt 真相版：not markdownOnly（promptOnly + neither）
-      - 显示版：      not promptOnly（markdownOnly + neither）
-    详见 docs/mvu/adr/0003 双管线。
-    """
-    regex_preset_id = conv.regex_preset_id
-    if regex_preset_id is None and conv.preset_id:
-        from app.models.preset import Preset
-        from sqlalchemy import select
-        result = await db.execute(select(Preset).where(Preset.id == conv.preset_id))
-        preset = result.scalar_one_or_none()
-        if preset:
-            regex_preset_id = preset.regex_preset_id
-
-    if regex_preset_id is None:
-        return []
-
-    rp = await get_regex_preset(db, regex_preset_id)
-    if rp is None:
-        return []
-    # disabled 由 RegexProcessor.apply_reply_to_text 过滤，这里全量返回
-    return list(rp.scripts or [])
-
-
 async def process_assistant_message_text(
     text: str,
     *,
@@ -406,14 +382,19 @@ async def process_assistant_message_text(
     content = precursor
     display_content = precursor
     try:
-        scripts = await _load_reply_scripts(db, conv)
+        scripts = await get_effective_reply_scripts(db, conv)
         if scripts:
             # content 只烘"两边都生效"的脚本；promptOnly 留给 build 阶段（depth-aware）
             prompt_scripts = [
                 s for s in scripts
+                if script_affects_placement(s, AI_OUTPUT_PLACEMENT)
                 if not s.get("markdownOnly", False) and not s.get("promptOnly", False)
             ]
-            display_scripts = [s for s in scripts if not s.get("promptOnly", False)]
+            display_scripts = [
+                s for s in scripts
+                if script_affects_placement(s, AI_OUTPUT_PLACEMENT)
+                and not s.get("promptOnly", False)
+            ]
             content = RegexProcessor.apply_reply_to_text(
                 precursor, prompt_scripts, macro_scope=macro_scope,
             )
