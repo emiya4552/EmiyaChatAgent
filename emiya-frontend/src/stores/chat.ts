@@ -7,6 +7,7 @@ import { useAuthStore } from './auth'
 import { fetchPersonaDetail } from '../api/persona'
 import {
   updateMvuState,
+  updateMessage as updateMessageApi,
   mvuGetWorldbook, mvuGetChatMessages, mvuGenerateRaw,
   mvuCreateChatMessages, mvuSetChatMessages, mvuDeleteChatMessages,
 } from '../api/conversation'
@@ -295,6 +296,17 @@ export const useChatStore = defineStore('chat', () => {
     hasMoreMessages.value = older.length >= _pageSize
   }
 
+  async function updateMessage(
+    conversationId: string,
+    messageId: string,
+    update: import('../api/conversation').MessageUpdate,
+  ): Promise<Message> {
+    const updated = await updateMessageApi(conversationId, messageId, update)
+    const idx = messages.value.findIndex((message) => message.id === messageId)
+    if (idx >= 0) messages.value.splice(idx, 1, updated)
+    return updated
+  }
+
   function sendMessage(conversationId: string, content: string, replyLength: string = 'medium') {
     error.value = null
     isStreaming.value = true
@@ -353,7 +365,7 @@ export const useChatStore = defineStore('chat', () => {
         const aiMsg = messages.value.find((m) => m.id === aiTempId)
         if (aiMsg) {
           if (data?.message_id) aiMsg.id = data.message_id
-          if (typeof data?.final_content === 'string' && data.final_content.length > 0) {
+          if (typeof data?.final_content === 'string') {
             aiMsg.content = data.final_content
           }
           if (typeof data?.final_display_content === 'string') {
@@ -366,8 +378,14 @@ export const useChatStore = defineStore('chat', () => {
           aiMsg.reasoning_streaming = false
           if (typeof data?.reasoning === 'string') {
             aiMsg.reasoning = data.reasoning
+            aiMsg.reasoning_display = data.reasoning_display ?? data.reasoning
             aiMsg.reasoning_source = (data.reasoning_source as Message['reasoning_source']) ?? null
             aiMsg.reasoning_duration_ms = data.reasoning_duration_ms ?? null
+            aiMsg.reasoning_auto_expand = !!data.reasoning_auto_expand
+          }
+          if (data?.reasoning_hidden === true) {
+            aiMsg.reasoning_hidden = true
+            aiMsg.reasoning_duration_ms = data.reasoning_duration_ms ?? 0
             aiMsg.reasoning_auto_expand = !!data.reasoning_auto_expand
           }
         }
@@ -433,6 +451,88 @@ export const useChatStore = defineStore('chat', () => {
       onWorldInfoActivated(data) {
         convStore.setActivatedWorldInfo(data.entries)
       },
+    })
+  }
+
+  function continueMessage(conversationId: string, replyLength: string = 'medium') {
+    const target = [...messages.value].reverse().find((message) => message.role === 'assistant')
+    if (!target || isStreaming.value) return
+
+    error.value = null
+    isStreaming.value = true
+    streamingContent.value = ''
+    streamingReasoning.value = ''
+    const baseContent = target.content || ''
+    const baseReasoning = target.reasoning || ''
+    const convStore = useConversationStore()
+
+    abortController = chatApi.continueMessage(conversationId, replyLength, {
+      onToken(token) {
+        streamingContent.value += token
+        target.content = baseContent + streamingContent.value
+        target.display_content = null
+      },
+      onReasoning(delta) {
+        streamingReasoning.value += delta
+        target.reasoning = baseReasoning
+          ? `${baseReasoning}\n\n${streamingReasoning.value}`
+          : streamingReasoning.value
+        target.reasoning_streaming = true
+      },
+      onContractStage(stage) {
+        contractStage.value = stage === 'done' ? '' : stage
+      },
+      onDone(data) {
+        isStreaming.value = false
+        streamingContent.value = ''
+        streamingReasoning.value = ''
+        contractStage.value = ''
+        abortController = null
+        if (typeof data?.final_content === 'string') target.content = data.final_content
+        if (typeof data?.final_display_content === 'string') {
+          target.display_content = data.final_display_content
+        }
+        target.reasoning_streaming = false
+        if (typeof data?.reasoning === 'string') {
+          target.reasoning = data.reasoning
+          target.reasoning_display = data.reasoning_display ?? data.reasoning
+          target.reasoning_source = (data.reasoning_source as Message['reasoning_source']) ?? null
+          target.reasoning_duration_ms = data.reasoning_duration_ms ?? null
+          target.reasoning_auto_expand = !!data.reasoning_auto_expand
+        }
+        if (data?.reasoning_hidden === true) {
+          target.reasoning_hidden = true
+          target.reasoning_duration_ms = data.reasoning_duration_ms ?? 0
+          target.reasoning_auto_expand = !!data.reasoning_auto_expand
+        }
+        if (data?.output_contract) target.output_contract = data.output_contract
+        if (data?.variables !== undefined) {
+          const idx = convStore.list.findIndex((conversation) => conversation.id === conversationId)
+          if (idx !== -1) {
+            convStore.list[idx] = {
+              ...convStore.list[idx],
+              variables: data.variables || {},
+            }
+          }
+          setMvuStatData((data.variables as any)?.stat_data || {})
+        }
+        if (data?.mvu_browser_sync) {
+          void handleMvuBrowserSync(conversationId, data.mvu_browser_sync, data.message_id)
+        }
+        if (data?.token_budget) tokenBudgetReport.value = data.token_budget
+      },
+      onError(err) {
+        error.value = err
+        isStreaming.value = false
+        streamingReasoning.value = ''
+        contractStage.value = ''
+        abortController = null
+      },
+      onMemoryRecall(memories) { convStore.setRecalledMemories(memories) },
+      onRelationshipChange(data) { convStore.setRelationshipChange(data) },
+      onMilestone(data) { convStore.setMilestone(data) },
+      onAffinityUpdate(data) { convStore.setAffinityUpdate(data) },
+      onWorldInfoActivated(data) { convStore.setActivatedWorldInfo(data.entries) },
     })
   }
 
@@ -517,8 +617,14 @@ export const useChatStore = defineStore('chat', () => {
             aiMsg.reasoning_streaming = false
             if (typeof data?.reasoning === 'string') {
               aiMsg.reasoning = data.reasoning
+              aiMsg.reasoning_display = data.reasoning_display ?? data.reasoning
               aiMsg.reasoning_source = (data.reasoning_source as Message['reasoning_source']) ?? null
               aiMsg.reasoning_duration_ms = data.reasoning_duration_ms ?? null
+              aiMsg.reasoning_auto_expand = !!data.reasoning_auto_expand
+            }
+            if (data?.reasoning_hidden === true) {
+              aiMsg.reasoning_hidden = true
+              aiMsg.reasoning_duration_ms = data.reasoning_duration_ms ?? 0
               aiMsg.reasoning_auto_expand = !!data.reasoning_auto_expand
             }
           }
@@ -580,7 +686,9 @@ export const useChatStore = defineStore('chat', () => {
     pendingToast,
     fetchMessages,
     loadEarlierMessages,
+    updateMessage,
     sendMessage,
+    continueMessage,
     stopGeneration,
     clearMessages,
     startLiveWatch,

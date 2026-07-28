@@ -1,5 +1,5 @@
 import api from './index'
-import type { Conversation, ChatConfig } from '../types'
+import type { Conversation, ChatConfig, Message } from '../types'
 
 export async function fetchConversations(): Promise<Conversation[]> {
   const res = await api.get('/v1/conversations')
@@ -52,6 +52,21 @@ export async function updateConversationConfig(convId: string, chatConfig: ChatC
 
 export async function switchRegexPreset(convId: string, regexPresetId: string | null): Promise<Conversation> {
   const res = await api.put(`/v1/conversations/${convId}/regex-preset`, { regex_preset_id: regexPresetId })
+  return res.data
+}
+
+export interface MessageUpdate {
+  content?: string
+  reasoning?: string | null
+  run_reasoning_parse?: boolean
+}
+
+export async function updateMessage(
+  convId: string,
+  messageId: string,
+  update: MessageUpdate,
+): Promise<Message> {
+  const res = await api.patch(`/v1/conversations/${convId}/messages/${messageId}`, update)
   return res.data
 }
 

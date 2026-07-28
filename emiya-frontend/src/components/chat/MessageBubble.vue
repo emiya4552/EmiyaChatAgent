@@ -13,18 +13,57 @@
           <strong>{{ authorName }}</strong>
           <span>·</span>
           <time :datetime="message.created_at">{{ formattedTime }}</time>
+          <div v-if="message.role === 'assistant' && !isStreamingMsg" class="message-actions">
+            <button
+              v-if="isLast"
+              class="continue-trigger"
+              type="button"
+              @click="chatStore.continueMessage(message.conversation_id)"
+            >继续</button>
+            <button class="content-edit-trigger" type="button" @click="beginContentEdit">
+              编辑正文
+            </button>
+            <button
+              v-if="!message.reasoning && !reasoningEditorOpen"
+              class="reasoning-add-trigger"
+              type="button"
+              @click="reasoningEditorOpen = true"
+            >添加思考</button>
+          </div>
         </div>
         <!-- ADR-8 思维链：折叠块在正文**上方**，与正文完全分开的字段（message.reasoning）。
              思考从不进 content/display_content，所以这里不影响下方任何渲染链路。 -->
         <ReasoningBlock
-          v-if="message.role === 'assistant' && message.reasoning"
+          v-if="message.role === 'assistant' && (message.reasoning || message.reasoning_hidden || reasoningEditorOpen)"
           :message="message"
+          editable
+          :start-editing="reasoningEditorOpen"
+          @save="handleReasoningSave"
+          @cancel="reasoningEditorOpen = false"
         />
-        <template v-if="message.role === 'assistant' && isStreamingMsg">
-          <StreamingText :text="displayContent" :is-streaming="true" />
-        </template>
+        <div v-if="contentEditing" class="content-edit-panel">
+          <textarea
+            v-model="contentDraft"
+            class="content-editor"
+            rows="8"
+            aria-label="编辑消息正文"
+          />
+          <div class="content-edit-actions">
+            <button class="content-save" type="button" :disabled="saving" @click="saveContent">
+              保存
+            </button>
+            <button class="content-cancel" type="button" :disabled="saving" @click="contentEditing = false">
+              取消
+            </button>
+          </div>
+        </div>
         <template v-else>
-          <StreamingText :text="displayContent" :is-streaming="false" />
+          <template v-if="message.role === 'assistant' && isStreamingMsg">
+            <StreamingText :text="displayContent" :is-streaming="true" />
+          </template>
+          <template v-else>
+            <StreamingText :text="displayContent" :is-streaming="false" />
+          </template>
         </template>
         <!-- 开场白左右切换器（ADR-0017）：仅在 ChatMain 判定可切时传 prop，
              否则整块不渲染。点击 < / > 调后端 switchGreeting 替换本条 content -->
@@ -68,7 +107,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { Message } from '../../types'
 import StreamingText from './StreamingText.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
@@ -108,10 +147,47 @@ function onGreetingNext() {
 
 const chatStore = useChatStore()
 const authStore = useAuthStore()
+const reasoningEditorOpen = ref(false)
+const contentEditing = ref(false)
+const contentDraft = ref('')
+const saving = ref(false)
 
 const isStreamingMsg = computed(
   () => chatStore.isStreaming && props.isLast && props.message.role === 'assistant'
 )
+
+async function handleReasoningSave(value: string | null) {
+  saving.value = true
+  try {
+    await chatStore.updateMessage(
+      props.message.conversation_id,
+      props.message.id,
+      { reasoning: value },
+    )
+    reasoningEditorOpen.value = false
+  } finally {
+    saving.value = false
+  }
+}
+
+function beginContentEdit() {
+  contentDraft.value = props.message.content
+  contentEditing.value = true
+}
+
+async function saveContent() {
+  saving.value = true
+  try {
+    await chatStore.updateMessage(
+      props.message.conversation_id,
+      props.message.id,
+      { content: contentDraft.value, run_reasoning_parse: true },
+    )
+    contentEditing.value = false
+  } finally {
+    saving.value = false
+  }
+}
 
 // ADR-0003 双管线：优先渲染后端派生的 display_content（markdownOnly 美化后，含
 // 状态栏 HTML / UpdateVariable 折叠等）；流式期间和老消息 display_content 为空时
@@ -296,6 +372,39 @@ const contractBadge = computed(() => {
   font-size: 11px;
 }
 .bubble-meta strong { color: var(--color-text-secondary); font-weight: 500; }
+.message-actions { display: flex; gap: 6px; margin-left: auto; }
+.message-actions button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.message-actions button:hover { color: var(--color-primary); }
+.content-edit-panel { display: grid; gap: 8px; }
+.content-editor {
+  box-sizing: border-box;
+  width: min(620px, 70vw);
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+  color: var(--color-text);
+  font: inherit;
+  line-height: 1.6;
+}
+.content-edit-actions { display: flex; gap: 6px; }
+.content-edit-actions button {
+  padding: 3px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
 .assistant .bubble-content {
   border-left: 2px solid var(--color-primary);
 }

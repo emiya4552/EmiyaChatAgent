@@ -48,13 +48,27 @@
               />
             </div>
 
-            <!-- 作用阶段：Prompt（送 LLM 前） vs Reply（渲染时） -->
             <div class="toggle-cell">
-              <span class="toggle-label">作用于</span>
-              <n-switch v-model:value="s.promptOnly" size="small">
-                <template #checked>Prompt</template>
-                <template #unchecked>Reply</template>
-              </n-switch>
+              <span class="toggle-label">对象</span>
+              <n-select
+                class="compact-select"
+                size="small"
+                :value="scriptTarget(s)"
+                :options="targetOptions"
+                @update:value="(value: 'content' | 'reasoning') => setScriptTarget(s, value)"
+              />
+            </div>
+
+            <!-- 时效：Prompt（送 LLM 前）/ Display（渲染时）/ 两者 -->
+            <div class="toggle-cell">
+              <span class="toggle-label">时效</span>
+              <n-select
+                class="compact-select"
+                size="small"
+                :value="scriptTiming(s)"
+                :options="timingOptions"
+                @update:value="(value: ScriptTiming) => setScriptTiming(s, value)"
+              />
               <n-popover trigger="click" placement="top" :width="320">
                 <template #trigger>
                   <n-icon class="help-icon"><HelpCircleOutline /></n-icon>
@@ -92,7 +106,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NButton, NIcon, NInput, NSwitch, NEmpty, NPopover, useMessage } from 'naive-ui'
+import { NButton, NIcon, NInput, NSwitch, NEmpty, NPopover, NSelect, useMessage } from 'naive-ui'
 import { TrashOutline, HelpCircleOutline } from '@vicons/ionicons5'
 import PageShell from '../components/layout/PageShell.vue'
 import WorkspaceHeader from '../components/layout/WorkspaceHeader.vue'
@@ -112,7 +126,40 @@ interface ScriptForm {
   replaceString: string
   disabled: boolean
   promptOnly: boolean
+  markdownOnly: boolean
   placement: number[]
+}
+
+type ScriptTiming = 'prompt' | 'display' | 'both' | 'none'
+const targetOptions = [
+  { label: '正文', value: 'content' },
+  { label: 'Reasoning', value: 'reasoning' },
+]
+const timingOptions = [
+  { label: '仅出站 Prompt', value: 'prompt' },
+  { label: '仅界面展示', value: 'display' },
+  { label: '两者', value: 'both' },
+  { label: '两者都不', value: 'none' },
+]
+
+function scriptTarget(script: ScriptForm): 'content' | 'reasoning' {
+  return script.placement.includes(6) ? 'reasoning' : 'content'
+}
+
+function setScriptTarget(script: ScriptForm, value: 'content' | 'reasoning') {
+  script.placement = value === 'reasoning' ? [6] : [2]
+}
+
+function scriptTiming(script: ScriptForm): ScriptTiming {
+  if (script.promptOnly && script.markdownOnly) return 'none'
+  if (script.promptOnly) return 'prompt'
+  if (script.markdownOnly) return 'display'
+  return 'both'
+}
+
+function setScriptTiming(script: ScriptForm, value: ScriptTiming) {
+  script.promptOnly = value === 'prompt' || value === 'none'
+  script.markdownOnly = value === 'display' || value === 'none'
 }
 
 const form = ref({
@@ -130,6 +177,7 @@ function addScript() {
     replaceString: '',
     disabled: false,
     promptOnly: true,
+    markdownOnly: false,
     placement: [2],
   })
 }
@@ -151,6 +199,7 @@ onMounted(async () => {
         replaceString: s.replaceString || '',
         disabled: s.disabled ?? false,
         promptOnly: s.promptOnly ?? true,
+        markdownOnly: s.markdownOnly ?? false,
         placement: s.placement || [2],
       }))
     } catch (err: any) {
@@ -210,6 +259,7 @@ async function handleSave() {
 .script-row-fields .field label { font-size: 12px; color: var(--color-text-tertiary); }
 .toggle-cell { display: flex; align-items: center; gap: 6px; }
 .toggle-label { font-size: 12px; color: var(--color-text-tertiary); }
+.compact-select { width: 132px; }
 .help-icon {
   cursor: pointer;
   color: var(--color-text-tertiary);

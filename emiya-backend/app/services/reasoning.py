@@ -25,9 +25,11 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 
 from app.services.config_registry import resolve_reasoning_settings
+from app.services.regex_processor import RegexProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,7 @@ logger = logging.getLogger(__name__)
 SOURCE_NATIVE = "native"    # 供应商回传的 reasoning_content / reasoning 字段
 SOURCE_PARSED = "parsed"    # 从正文里按 prefix/suffix 切出来的
 SOURCE_MIXED = "mixed"      # 两者都有（少见：原生模型又被预设要求写标签）
+SOURCE_MANUAL = "manual"    # 用户通过消息编辑入口手动新增/修改
 
 # 多个思考块之间的连接符（同一条回复里出现两段 `<think>…</think>` 时）。
 BLOCK_JOINER = "\n\n"
@@ -56,6 +59,8 @@ class ReasoningConfig:
     parse_suffix: str
     # 前端折叠块是否默认展开。
     auto_expand: bool
+    # 供应商不回传思考文本时，是否仍以首 token 等待时长显示隐藏思考块。
+    show_hidden: bool
     # 是否把历史思考回灌进 prompt。**默认关**——多数供应商不建议多轮带 CoT。
     add_to_prompts: bool
     # 回灌时从末尾算最多带几块（0 = 不限）。
@@ -79,12 +84,20 @@ class ReasoningConfig:
 def resolve_reasoning_config(
     account_config: dict | None,
     chat_config: dict | None = None,
+    *,
+    persona_tags: tuple[str, str] | None = None,
 ) -> ReasoningConfig:
-    """解析生效配置：会话覆盖 > 账户默认 > 全局默认（复用 ADR-3/4 的解析器）。
+    """解析生效配置：会话覆盖 > persona/卡 > 账户默认 > 全局默认。
 
-    键与钳制的**唯一事实源**是 `config_registry`；本函数只负责把解析结果装成 dataclass。
+    persona 层只提供解析标签对，不另造配置桶；实现上把它覆盖到账户层快照后，继续复用
+    ADR-3/4 的 `config_registry` 解析器。旧调用不传 ``persona_tags`` 时行为完全不变。
+    键与钳制的**唯一事实源**仍是 `config_registry`。
     """
-    values = resolve_reasoning_settings(account_config, chat_config)
+    layered_account = dict(account_config or {})
+    if persona_tags and persona_tags[0] and persona_tags[1]:
+        layered_account["reasoning_parse_prefix"] = persona_tags[0]
+        layered_account["reasoning_parse_suffix"] = persona_tags[1]
+    values = resolve_reasoning_settings(layered_account, chat_config)
     return ReasoningConfig(
         enabled=bool(values["reasoning_enabled"]),
         request=bool(values["reasoning_request"]),
@@ -93,12 +106,60 @@ def resolve_reasoning_config(
         parse_prefix=str(values["reasoning_parse_prefix"]),
         parse_suffix=str(values["reasoning_parse_suffix"]),
         auto_expand=bool(values["reasoning_auto_expand"]),
+        show_hidden=bool(values["reasoning_show_hidden"]),
         add_to_prompts=bool(values["reasoning_add_to_prompts"]),
         max_additions=int(values["reasoning_max_additions"]),
         prompt_prefix=str(values["reasoning_prompt_prefix"]),
         prompt_suffix=str(values["reasoning_prompt_suffix"]),
         prompt_separator=str(values["reasoning_prompt_separator"]),
     )
+
+
+# ── 角色卡标签推断 ────────────────────────────────────────────────
+
+
+_TAG_CANDIDATE_RE = re.compile(
+    r"(?<!\\)<([A-Za-z][A-Za-z0-9_.:-]*)(?:\s[^<>]*)?>"
+)
+
+
+def infer_reasoning_tags(scripts: list[dict] | None) -> tuple[str, str] | None:
+    """从 ST 卡的 AI_OUTPUT 剥离正则推断思考标签。
+
+    这里只从 ``findRegex`` 提取候选标签名；是否真是 CoT 剥离脚本，不靠解析正则源码，
+    而是把 ``PRE<tag>SECRET</tag>POST`` 交给仓库实际使用的 ``RegexProcessor`` 执行。
+    只有 SECRET 被删除且两侧守卫都保留时才接受，因此推断语义与运行时正则同源。
+
+    返回 ``("<tag>", "</tag>")``；找不到可信候选时静默返回 ``None``，由配置层回退。
+    """
+    for script in scripts or []:
+        if not isinstance(script, dict):
+            continue
+        if script.get("disabled", False):
+            continue
+        placement = script.get("placement") or []
+        if 2 not in placement:
+            continue
+        if str(script.get("replaceString") or ""):
+            continue
+        # ST 的 CoT 隐藏脚本同时阻止显示与回灌；单视图删除可能只是普通美化规则。
+        if not (script.get("markdownOnly", False) and script.get("promptOnly", False)):
+            continue
+
+        find_regex = str(script.get("findRegex") or "")
+        seen: set[str] = set()
+        for match in _TAG_CANDIDATE_RE.finditer(find_regex):
+            tag = match.group(1)
+            key = tag.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            prefix, suffix = f"<{tag}>", f"</{tag}>"
+            probe = f"PRE{prefix}SECRET{suffix}POST"
+            processed = RegexProcessor.apply_reply_to_text(probe, [script])
+            if "SECRET" not in processed and "PRE" in processed and "POST" in processed:
+                return prefix, suffix
+    return None
 
 
 # ── 标签式思考的增量切分器 ────────────────────────────────────────

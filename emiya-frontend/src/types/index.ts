@@ -149,6 +149,7 @@ export interface AccountConfig {
   reasoning_parse_prefix?: string
   reasoning_parse_suffix?: string
   reasoning_auto_expand?: boolean
+  reasoning_show_hidden?: boolean
   reasoning_add_to_prompts?: boolean
   reasoning_max_additions?: number
   reasoning_prompt_prefix?: string
@@ -625,7 +626,11 @@ export interface Message {
   // 后端剥离后的思考文本，**从不出现在 content / display_content 里**。
   // 历史消息经 GET /messages 从 Message.data.reasoning 读出；本轮经 message_done 到达。
   reasoning?: string | null
-  reasoning_source?: 'native' | 'parsed' | 'mixed' | null
+  /** placement=6 的 display 视图即时派生值；编辑仍使用 reasoning 原文。 */
+  reasoning_display?: string | null
+  /** Show Hidden：供应商未回传可见思考，仅保留首 token 等待耗时。 */
+  reasoning_hidden?: boolean | null
+  reasoning_source?: 'native' | 'parsed' | 'mixed' | 'manual' | null
   reasoning_duration_ms?: number | null
   /** 折叠块是否默认展开（账户级 reasoning_auto_expand）。仅本轮消息带。 */
   reasoning_auto_expand?: boolean
@@ -712,6 +717,7 @@ export interface RegexScript {
   replaceString: string
   disabled: boolean
   promptOnly: boolean
+  markdownOnly?: boolean
   placement: number[]
 }
 

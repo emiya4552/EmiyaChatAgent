@@ -25,6 +25,7 @@ from app.services.llm.providers import (
     get_provider_spec,
 )
 from app.services.llm_service import LlmStreamChunk
+from app.services.regex_processor import RegexProcessor
 from app.services.token_budget import annotate_reasoning_usage
 from conftest import as_chunks
 
@@ -165,6 +166,7 @@ def test_defaults_are_safe():
     assert cfg.effort == "auto"
     assert cfg.add_to_prompts is False      # ← 硬要求：默认不回灌
     assert cfg.auto_expand is False
+    assert cfg.show_hidden is False
     assert cfg.parse_active is True
     assert cfg.inject_active is False
 
@@ -177,6 +179,31 @@ def test_chat_config_overrides_account_default():
         {"reasoning_parse_prefix": DRAFT_OPEN, "reasoning_parse_suffix": DRAFT_CLOSE},
     )
     assert (cfg.parse_prefix, cfg.parse_suffix) == (DRAFT_OPEN, DRAFT_CLOSE)
+
+
+def test_card_tags_sit_between_chat_and_account_layers():
+    """层级固定为：会话覆盖 > persona/卡 > 账户默认 > 全局默认。"""
+    account = {
+        "reasoning_parse_prefix": "<account>",
+        "reasoning_parse_suffix": "</account>",
+    }
+
+    inherited = R.resolve_reasoning_config(
+        account,
+        {"reasoning_parse_prefix": None, "reasoning_parse_suffix": None},
+        persona_tags=(DRAFT_OPEN, DRAFT_CLOSE),
+    )
+    assert (inherited.parse_prefix, inherited.parse_suffix) == (DRAFT_OPEN, DRAFT_CLOSE)
+
+    explicit = R.resolve_reasoning_config(
+        account,
+        {"reasoning_parse_prefix": "<session>", "reasoning_parse_suffix": "</session>"},
+        persona_tags=(DRAFT_OPEN, DRAFT_CLOSE),
+    )
+    assert (explicit.parse_prefix, explicit.parse_suffix) == ("<session>", "</session>")
+
+    no_card = R.resolve_reasoning_config(account, {}, persona_tags=None)
+    assert (no_card.parse_prefix, no_card.parse_suffix) == ("<account>", "</account>")
 
 
 def test_chat_config_null_means_inherit():
@@ -192,9 +219,11 @@ def test_chat_config_null_means_inherit():
 def test_account_only_keys_ignore_chat_config():
     """只在账户层登记的键不认会话覆盖（没有 per-conversation 语义）。"""
     cfg = R.resolve_reasoning_config(
-        {"reasoning_auto_expand": True}, {"reasoning_auto_expand": False}
+        {"reasoning_auto_expand": True, "reasoning_show_hidden": True},
+        {"reasoning_auto_expand": False, "reasoning_show_hidden": False},
     )
     assert cfg.auto_expand is True
+    assert cfg.show_hidden is True
 
 
 def test_illegal_values_fall_back_to_default():
@@ -209,6 +238,42 @@ def test_parse_active_false_when_prefix_blank():
     """标签被清空 → 解析静默关闭，不炸。"""
     cfg = R.resolve_reasoning_config({"reasoning_parse_prefix": ""})
     assert cfg.parse_active is False
+
+
+def test_infer_card_reasoning_tags_by_running_real_strip_regex():
+    """卡级标签从真实 AI_OUTPUT 剥离脚本推断，不解析正则结构或硬编码标签名。"""
+    scripts = [{
+        "scriptName": "- 不发送思维链 -",
+        "findRegex": r"/<draft_notes>[\s\S]*?<\/draft_notes>/gsi",
+        "replaceString": "",
+        "placement": [2],
+        "disabled": False,
+        "markdownOnly": True,
+        "promptOnly": True,
+    }]
+
+    assert R.infer_reasoning_tags(scripts) == (DRAFT_OPEN, DRAFT_CLOSE)
+
+
+@pytest.mark.parametrize("patch", [
+    {"disabled": True},
+    {"placement": [0]},
+    {"replaceString": "[已隐藏]"},
+    {"findRegex": r"/<draft_notes>[\s\S]*$/gsi"},
+])
+def test_infer_card_reasoning_tags_rejects_non_strip_scripts(patch):
+    """只有真实删除 SECRET 且保留 PRE/POST 的 AI_OUTPUT 空替换脚本才可成为卡标签。"""
+    script = {
+        "findRegex": r"/<draft_notes>[\s\S]*?<\/draft_notes>/gsi",
+        "replaceString": "",
+        "placement": [2],
+        "disabled": False,
+        "markdownOnly": True,
+        "promptOnly": True,
+        **patch,
+    }
+
+    assert R.infer_reasoning_tags([script]) is None
 
 
 @pytest.mark.parametrize(
@@ -351,6 +416,47 @@ def test_history_injection_disabled_when_master_switch_off():
     assert out[3]["content"] == "a2"
 
 
+def test_reasoning_regex_uses_st_placement_and_separate_views():
+    """P4：placement=6 只处理 reasoning，display/prompt 两个视图互不串线。"""
+    scripts = [
+        {
+            "scriptName": "仅展示",
+            "findRegex": "/秘密/g",
+            "replaceString": "[展示隐藏]",
+            "placement": [6],
+            "disabled": False,
+            "markdownOnly": True,
+            "promptOnly": False,
+        },
+        {
+            "scriptName": "仅出站",
+            "findRegex": "/计划/g",
+            "replaceString": "[出站隐藏]",
+            "placement": [6],
+            "disabled": False,
+            "markdownOnly": False,
+            "promptOnly": True,
+        },
+        {
+            "scriptName": "正文脚本不能碰 reasoning",
+            "findRegex": "/原文/g",
+            "replaceString": "错误",
+            "placement": [2],
+            "disabled": False,
+            "markdownOnly": False,
+            "promptOnly": False,
+        },
+    ]
+    raw = "原文秘密计划"
+
+    assert RegexProcessor.apply_reasoning_to_text(raw, scripts, view="display") == (
+        "原文[展示隐藏]计划"
+    )
+    assert RegexProcessor.apply_reasoning_to_text(raw, scripts, view="prompt") == (
+        "原文秘密[出站隐藏]"
+    )
+
+
 # ═══════════════════════════════════════════════════════════════════
 # 4. token 预算
 # ═══════════════════════════════════════════════════════════════════
@@ -422,6 +528,71 @@ async def _set_chat_config(client, headers, conv_id, cfg: dict):
     assert res.status_code == 200, res.text
 
 
+async def _attach_card_cot_regex(client, headers, conv_id):
+    """模拟导入卡后自动挂载的「不发送思维链」RegexPreset，全程走公开 API。"""
+    created = await client.post(
+        "/api/v1/regex-presets",
+        json={
+            "name": "教堂拆除计划 - 内嵌正则",
+            "scripts": [{
+                "scriptName": "- 不发送思维链 -",
+                "findRegex": r"/<draft_notes>[\s\S]*?<\/draft_notes>/gsi",
+                "replaceString": "",
+                "placement": [2],
+                "disabled": False,
+                "markdownOnly": True,
+                "promptOnly": True,
+            }],
+        },
+        headers=headers,
+    )
+    assert created.status_code in (200, 201), created.text
+    rp_id = created.json()["id"]
+    switched = await client.put(
+        f"/api/v1/conversations/{conv_id}/regex-preset",
+        json={"regex_preset_id": rp_id},
+        headers=headers,
+    )
+    assert switched.status_code == 200, switched.text
+    return rp_id
+
+
+async def _attach_reasoning_scope_regex(
+    client,
+    headers,
+    conv_id,
+    *,
+    prompt_only: bool,
+    markdown_only: bool,
+):
+    """挂载一条 ST placement=6 脚本，供 P4 的 display/prompt 端到端测试复用。"""
+    created = await client.post(
+        "/api/v1/regex-presets",
+        json={
+            "name": f"Reasoning scope {prompt_only}-{markdown_only}",
+            "scripts": [{
+                "scriptName": "清洗 reasoning",
+                "findRegex": "/机密/g",
+                "replaceString": "[已清洗]",
+                "placement": [6],
+                "disabled": False,
+                "markdownOnly": markdown_only,
+                "promptOnly": prompt_only,
+            }],
+        },
+        headers=headers,
+    )
+    assert created.status_code in (200, 201), created.text
+    rp_id = created.json()["id"]
+    switched = await client.put(
+        f"/api/v1/conversations/{conv_id}/regex-preset",
+        json={"regex_preset_id": rp_id},
+        headers=headers,
+    )
+    assert switched.status_code == 200, switched.text
+    return rp_id
+
+
 async def test_native_reasoning_is_captured_not_dropped(
     client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
 ):
@@ -485,6 +656,68 @@ async def test_tag_reasoning_stripped_with_custom_card_tag(
     assert row.data["reasoning_source"] == "parsed"
 
 
+async def test_card_regex_infers_reasoning_tag_without_manual_config(
+    client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
+):
+    """P1 核心验收：卡带 `<draft_notes>` 剥离正则时，默认 `<think>` 配置也能开箱即用。"""
+    await _attach_card_cot_regex(client, auth_headers, test_conversation.id)
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks(
+            "<draft_no", "tes>", "卡级秘密思考", "</draft_", "notes>", "纯净正文",
+        ),
+    )
+
+    events = await _chat(client, auth_headers, test_conversation.id)
+    done = [e for e in events if e["event"] == "message_done"][0]["data"]
+    assert done["final_content"] == "纯净正文"
+    assert done["reasoning"] == "卡级秘密思考"
+
+    row = await _assistant_row(test_conversation.id)
+    assert row.content == "纯净正文"
+    assert row.display_content == "纯净正文"
+    assert row.data["reasoning"] == "卡级秘密思考"
+
+
+async def test_card_data_regex_is_fallback_for_existing_imported_cards(
+    client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
+):
+    """RegexPreset 绑定缺失时回读原始 card_data，让已导入存量卡无需迁移也立即生效。"""
+    from app.models.conversation import Conversation
+    from app.models.persona import Persona
+
+    async with AsyncSessionLocal() as session:
+        conv = await session.get(Conversation, test_conversation.id)
+        persona = await session.get(Persona, conv.persona_id)
+        conv.regex_preset_id = None
+        persona.card_data = {
+            "spec": "chara_card_v2",
+            "data": {
+                "extensions": {
+                    "regex_scripts": [{
+                        "findRegex": r"/<draft_notes>[\s\S]*?<\/draft_notes>/gsi",
+                        "replaceString": "",
+                        "placement": [2],
+                        "disabled": False,
+                        "markdownOnly": True,
+                        "promptOnly": True,
+                    }],
+                },
+            },
+        }
+        session.add_all([conv, persona])
+        await session.commit()
+
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks(f"{DRAFT_OPEN}存量卡思考{DRAFT_CLOSE}存量卡正文"),
+    )
+    events = await _chat(client, auth_headers, test_conversation.id)
+    done = [e for e in events if e["event"] == "message_done"][0]["data"]
+    assert done["reasoning"] == "存量卡思考"
+    assert done["final_content"] == "存量卡正文"
+
+
 async def test_reasoning_never_reaches_downstream_consumers(
     client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
 ):
@@ -493,7 +726,20 @@ async def test_reasoning_never_reaches_downstream_consumers(
     做法是把这些下游真正的入口全部探针化，断言它们收到的字符串里不含思考特征串。
     """
     from app.services import message_pipeline
+    from app.services import context_service
+    from app.services.memory import extraction as memory_extraction
     from app.services.output_contracts import executor as oc_executor
+
+    # 不设置会话标签，只挂卡自带 `<draft_notes>` 剥离正则；红线必须覆盖导入后的默认态。
+    await _attach_card_cot_regex(client, auth_headers, test_conversation.id)
+    # 情绪分析是会话开关，且短消息会被服务刻意跳过；显式打开并使用足够长的输入，
+    # 才能保证下面的探针覆盖真实 `assess_turn` 入口。
+    toggles = await client.patch(
+        f"/api/v1/conversations/{test_conversation.id}/toggles",
+        json={"analyze_emotion": True},
+        headers=auth_headers,
+    )
+    assert toggles.status_code == 200, toggles.text
 
     # 思考里塞一个**真的 MVU 变量指令** + 契约会认的结构：这是最危险的情形——
     # 若思考漏进下游，MVU 会从思考里解析出变量写入，契约会把思考当正文判违约。
@@ -538,24 +784,47 @@ async def test_reasoning_never_reaches_downstream_consumers(
 
     monkeypatch.setattr("app.services.langgraph.nodes.assess_turn", _spy_assess)
 
-    # 下游 4：记忆抽取
-    async def _spy_extract(*a, **kw):
-        _record("memory", json.dumps(a[0] if a else "", ensure_ascii=False))
-        return []
+    # 下游 4/5：记忆抽取与摘要。两者平常由背景任务触发，不能只靠“恰好赶上”的
+    # 调度时机断言；这里用同一条已落库的 assistant Message 直接调用真实服务入口，
+    # 捕获它们实际会送往 LLM 的 prompt。
+    async def _spy_summary_llm(messages, *a, **kw):
+        _record("summary", json.dumps(messages, ensure_ascii=False))
+        return ""
+
+    async def _spy_memory_llm(*a, **kw):
+        messages = kw.get("messages") or (a[0] if a else [])
+        _record("memory", json.dumps(messages, ensure_ascii=False))
+        return "[]"
 
     monkeypatch.setattr(
-        "app.services.memory.extraction.extract_memories_from_dialogues",
-        _spy_extract, raising=False,
+        context_service, "call_deepseek_non_stream", _spy_summary_llm
+    )
+    monkeypatch.setattr(
+        memory_extraction, "call_deepseek_non_stream", _spy_memory_llm
     )
 
     monkeypatch.setattr(
         "app.services.chat_service.call_deepseek_stream_chunks",
-        as_chunks(f"<think>{SECRET}</think>", "干净的正文"),
+        as_chunks(f"{DRAFT_OPEN}{SECRET}{DRAFT_CLOSE}", "干净的正文"),
     )
 
-    await _chat(client, auth_headers, test_conversation.id)
+    await _chat(
+        client,
+        auth_headers,
+        test_conversation.id,
+        "我今天遇到了一件很困扰的事，想认真听听你的建议。",
+    )
 
-    assert seen, "探针一个都没被调到，测试本身失效了"
+    row = await _assistant_row(test_conversation.id)
+    await context_service.update_summary([row])
+    await memory_extraction.extract_memories_from_dialogues([
+        {"role": row.role, "content": row.content}
+    ])
+
+    required_downstreams = {"pipeline", "contract", "emotion", "memory", "summary"}
+    assert required_downstreams <= seen.keys(), (
+        f"探针未覆盖所有硬红线下游：缺 {required_downstreams - seen.keys()}"
+    )
     for name, texts in seen.items():
         for t in texts:
             assert SECRET not in t, f"思考内容漏进了下游 {name}：{t[:120]}"
@@ -563,7 +832,6 @@ async def test_reasoning_never_reaches_downstream_consumers(
             assert "UpdateVariable" not in t, f"MVU 变量指令漏进了 {name}"
             assert "999" not in t, f"JSON Patch 载荷漏进了 {name}"
 
-    row = await _assistant_row(test_conversation.id)
     assert SECRET not in row.content
     assert SECRET not in (row.display_content or "")
     assert "UpdateVariable" not in row.content     # 落库的正文也不含变量指令
@@ -580,6 +848,47 @@ async def test_plain_conversation_writes_no_reasoning_data(
     assert not [e for e in events if e["event"] == "reasoning_delta"]
     row = await _assistant_row(test_conversation.id)
     assert row.data is None
+
+
+async def test_show_hidden_persists_latency_without_fabricating_reasoning(
+    client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
+):
+    """P5：显式开启后，无思考文本也显示首 token 等待时长；默认路径仍不造 reasoning。"""
+    import asyncio
+
+    updated = await client.patch(
+        "/api/v1/users/me",
+        json={"account_config": {"reasoning_show_hidden": True}},
+        headers=auth_headers,
+    )
+    assert updated.status_code == 200, updated.text
+
+    async def _delayed_visible_reply(*args, **kwargs):
+        await asyncio.sleep(0.02)
+        yield LlmStreamChunk(content="没有可见思考的正文")
+
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        _delayed_visible_reply,
+    )
+    events = await _chat(client, auth_headers, test_conversation.id)
+    done = [e for e in events if e["event"] == "message_done"][0]["data"]
+    assert done["reasoning_hidden"] is True
+    assert done["reasoning_duration_ms"] >= 10
+    assert "reasoning" not in done
+
+    row = await _assistant_row(test_conversation.id)
+    assert row.data["reasoning_hidden"] is True
+    assert row.data["reasoning_duration_ms"] >= 10
+    assert "reasoning" not in row.data
+
+    res = await client.get(
+        f"/api/v1/conversations/{test_conversation.id}/messages", headers=auth_headers
+    )
+    assistant = [m for m in res.json() if m["role"] == "assistant"][0]
+    assert assistant["reasoning_hidden"] is True
+    assert assistant["reasoning_duration_ms"] >= 10
+    assert assistant["reasoning"] is None
 
 
 async def test_reasoning_disabled_keeps_tags_in_content(
@@ -679,6 +988,159 @@ async def test_messages_endpoint_exposes_reasoning(
     assert "data" not in assistant
 
 
+async def test_reasoning_display_regex_is_derived_without_mutating_raw(
+    client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
+):
+    """P4 display 档：SSE/API 返回派生展示版，数据库与可编辑原文保持不变。"""
+    await _attach_reasoning_scope_regex(
+        client,
+        auth_headers,
+        test_conversation.id,
+        prompt_only=False,
+        markdown_only=True,
+    )
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks("正文", reasoning=["机密推理"]),
+    )
+
+    events = await _chat(client, auth_headers, test_conversation.id)
+    done = [e for e in events if e["event"] == "message_done"][0]["data"]
+    assert done["final_content"] == "正文"
+    assert done["reasoning"] == "机密推理"
+    assert done["reasoning_display"] == "[已清洗]推理"
+
+    row = await _assistant_row(test_conversation.id)
+    assert row.data["reasoning"] == "机密推理"
+    assert "reasoning_display" not in row.data
+
+    res = await client.get(
+        f"/api/v1/conversations/{test_conversation.id}/messages", headers=auth_headers
+    )
+    assistant = [m for m in res.json() if m["role"] == "assistant"][0]
+    assert assistant["reasoning"] == "机密推理"
+    assert assistant["reasoning_display"] == "[已清洗]推理"
+
+
+async def test_reasoning_prompt_regex_is_applied_just_in_time(
+    client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
+):
+    """P4 prompt 档：只改下一轮出站上下文，不改 SSE、UI 展示或数据库原文。"""
+    await _attach_reasoning_scope_regex(
+        client,
+        auth_headers,
+        test_conversation.id,
+        prompt_only=True,
+        markdown_only=False,
+    )
+    await _set_chat_config(client, auth_headers, test_conversation.id, {
+        "reasoning_add_to_prompts": True,
+        "reasoning_max_additions": 1,
+    })
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks("第一轮正文", reasoning=["机密推理"]),
+    )
+    first = await _chat(client, auth_headers, test_conversation.id, "第一轮")
+    first_done = [e for e in first if e["event"] == "message_done"][0]["data"]
+    assert first_done["reasoning"] == "机密推理"
+    assert first_done["reasoning_display"] == "机密推理"
+    first_row = await _assistant_row(test_conversation.id)
+
+    sent: dict = {}
+
+    def _capture(*args, **kwargs):
+        sent["messages"] = kwargs.get("messages") or []
+        return as_chunks("第二轮正文")(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks", _capture
+    )
+    await _chat(client, auth_headers, test_conversation.id, "第二轮")
+
+    prompt = json.dumps(sent["messages"], ensure_ascii=False)
+    assert "[已清洗]推理" in prompt
+    assert "机密推理" not in prompt
+    async with AsyncSessionLocal() as session:
+        persisted = await session.get(Message, first_row.id)
+        assert persisted.data["reasoning"] == "机密推理"
+        assert "reasoning_display" not in persisted.data
+
+
+async def test_message_api_can_add_edit_and_delete_manual_reasoning(
+    client, auth_headers, test_conversation, mock_deepseek_normal
+):
+    """P2：一个公开端点覆盖 reasoning 的新增、编辑与删除。"""
+    await _chat(client, auth_headers, test_conversation.id)
+    row = await _assistant_row(test_conversation.id)
+
+    added = await client.patch(
+        f"/api/v1/conversations/{test_conversation.id}/messages/{row.id}",
+        json={"reasoning": "手动补写的思考"},
+        headers=auth_headers,
+    )
+    assert added.status_code == 200, added.text
+    assert added.json()["reasoning"] == "手动补写的思考"
+    assert added.json()["reasoning_source"] == "manual"
+
+    edited = await client.patch(
+        f"/api/v1/conversations/{test_conversation.id}/messages/{row.id}",
+        json={"reasoning": "编辑后的思考"},
+        headers=auth_headers,
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["reasoning"] == "编辑后的思考"
+
+    deleted = await client.patch(
+        f"/api/v1/conversations/{test_conversation.id}/messages/{row.id}",
+        json={"reasoning": None},
+        headers=auth_headers,
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["reasoning"] is None
+    assert deleted.json()["reasoning_source"] is None
+
+
+async def test_message_edit_run_on_edit_reparses_current_card_tag(
+    client, auth_headers, test_conversation, mock_deepseek_normal
+):
+    """P2 Run on edit：编辑正文时按当前卡标签重切 reasoning，并重新派生双管线。"""
+    await _attach_card_cot_regex(client, auth_headers, test_conversation.id)
+    await _chat(client, auth_headers, test_conversation.id)
+    row = await _assistant_row(test_conversation.id)
+
+    updated = await client.patch(
+        f"/api/v1/conversations/{test_conversation.id}/messages/{row.id}",
+        json={
+            "content": f"{DRAFT_OPEN}编辑时解析的思考{DRAFT_CLOSE}编辑后的正文",
+            "run_reasoning_parse": True,
+        },
+        headers=auth_headers,
+    )
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["content"] == "编辑后的正文"
+    assert body["display_content"] == "编辑后的正文"
+    assert body["reasoning"] == "编辑时解析的思考"
+    assert body["reasoning_source"] == "parsed"
+
+
+async def test_message_update_rejects_message_from_another_conversation(
+    client, auth_headers, test_conversation, mock_deepseek_normal
+):
+    """更新端点同时校验 conversation 与 message 归属，不能只按 message_id 修改。"""
+    import uuid
+
+    await _chat(client, auth_headers, test_conversation.id)
+    row = await _assistant_row(test_conversation.id)
+    res = await client.patch(
+        f"/api/v1/conversations/{uuid.uuid4()}/messages/{row.id}",
+        json={"reasoning": "越权写入"},
+        headers=auth_headers,
+    )
+    assert res.status_code == 404
+
+
 async def test_reasoning_only_reply_gives_readable_hint(
     client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
 ):
@@ -695,6 +1157,129 @@ async def test_reasoning_only_reply_gives_readable_hint(
     assert "输出上限" in deltas
     done = [e for e in events if e["event"] == "message_done"][0]["data"]
     assert done["reasoning"] == "想了很久但没写正文"
+    assert done["message_id"]
+    assert done["final_content"] == ""
+    row = await _assistant_row(test_conversation.id)
+    assert row.content == ""
+    assert row.data["reasoning"] == "想了很久但没写正文"
+
+
+async def test_continue_appends_to_last_assistant_without_new_message_rows(
+    client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
+):
+    """P3 通用 Continue：只更新最后一条 assistant，不伪造用户消息或新增 assistant 楼层。"""
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks("第一段。"),
+    )
+    await _chat(client, auth_headers, test_conversation.id, "开始")
+    target = await _assistant_row(test_conversation.id)
+
+    sent: dict = {}
+
+    def _capture(*args, **kwargs):
+        sent["messages"] = kwargs.get("messages") or []
+        return as_chunks("第二段。")(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks", _capture
+    )
+    res = await client.post(
+        f"/api/v1/conversations/{test_conversation.id}/continue",
+        json={"reply_length": "short"},
+        headers=auth_headers,
+    )
+    assert res.status_code == 200, res.text
+    events = _parse_sse(res.text)
+    done = [e for e in events if e["event"] == "message_done"][0]["data"]
+    assert done["message_id"] == str(target.id)
+    assert done["final_content"] == "第一段。第二段。"
+    assert "继续" in json.dumps(sent["messages"], ensure_ascii=False)
+
+    from sqlalchemy import func, select
+    async with AsyncSessionLocal() as session:
+        counts = dict((await session.execute(
+            select(Message.role, func.count())
+            .where(Message.conversation_id == test_conversation.id)
+            .group_by(Message.role)
+        )).all())
+    assert counts == {"assistant": 1, "user": 1}
+
+
+async def test_continue_reasoning_only_keeps_existing_visible_reply(
+    client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
+):
+    """Continue 新一段只有 reasoning 时，SSE 与数据库都必须保留已有正文。"""
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks("已有正文。"),
+    )
+    await _chat(client, auth_headers, test_conversation.id, "开始")
+    target = await _assistant_row(test_conversation.id)
+
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks(reasoning=("继续时新增的思考",)),
+    )
+    res = await client.post(
+        f"/api/v1/conversations/{test_conversation.id}/continue",
+        json={},
+        headers=auth_headers,
+    )
+    assert res.status_code == 200, res.text
+    events = _parse_sse(res.text)
+    done = [e for e in events if e["event"] == "message_done"][0]["data"]
+    assert done["message_id"] == str(target.id)
+    assert done["final_content"] == "已有正文。"
+    assert done["final_display_content"] == "已有正文。"
+    assert "继续时新增的思考" in done["reasoning"]
+
+    row = await _assistant_row(test_conversation.id)
+    assert row.content == done["final_content"]
+    assert row.display_content == done["final_display_content"]
+    assert "继续时新增的思考" in row.data["reasoning"]
+
+
+async def test_continue_from_reasoning_forces_thought_into_prompt_when_injection_off(
+    client, auth_headers, test_conversation, mock_deepseek_normal, monkeypatch
+):
+    """P3 特例：只有思考没正文时，无视 add_to_prompts=off，把半截思考送回继续完成。"""
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks",
+        as_chunks("临时正文"),
+    )
+    await _chat(client, auth_headers, test_conversation.id, "开始")
+    target = await _assistant_row(test_conversation.id)
+    prepared = await client.patch(
+        f"/api/v1/conversations/{test_conversation.id}/messages/{target.id}",
+        json={"content": "", "reasoning": "尚未完成的关键推理"},
+        headers=auth_headers,
+    )
+    assert prepared.status_code == 200, prepared.text
+
+    sent: dict = {}
+
+    def _capture(*args, **kwargs):
+        sent["messages"] = kwargs.get("messages") or []
+        return as_chunks("最终正文。")(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "app.services.chat_service.call_deepseek_stream_chunks", _capture
+    )
+    res = await client.post(
+        f"/api/v1/conversations/{test_conversation.id}/continue",
+        json={},
+        headers=auth_headers,
+    )
+    assert res.status_code == 200, res.text
+    prompt = json.dumps(sent["messages"], ensure_ascii=False)
+    assert "尚未完成的关键推理" in prompt
+
+    events = _parse_sse(res.text)
+    done = [e for e in events if e["event"] == "message_done"][0]["data"]
+    assert done["message_id"] == str(target.id)
+    assert done["final_content"] == "最终正文。"
+    assert done["reasoning"] == "尚未完成的关键推理"
 
 
 async def test_effort_is_forwarded_to_llm_call(

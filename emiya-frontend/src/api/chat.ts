@@ -9,16 +9,11 @@ export async function fetchMessages(conversationId: string, limit = 200, offset 
   return res.data
 }
 
-// SSE 流式发送消息
-export function sendMessage(
-  conversationId: string,
-  content: string,
-  replyLength: string,
-  callbacks: {
+export interface ChatStreamCallbacks {
     onToken: (token: string) => void
     /** ADR-8 思维链：思考增量**单独**回调，绝不走 onToken（不流进正文气泡）。 */
     onReasoning?: (delta: string) => void
-    onDone: (data: { message_id: string; conversation_id: string; new_memories?: number; affinity_score?: number; variables?: Record<string, unknown>; final_content?: string; final_display_content?: string; mvu_runtime_view?: unknown; mvu_browser_sync?: MvuBrowserSync; token_budget?: TokenBudgetReport; emotion?: string; emotion_intensity?: number; output_contract?: import('../types').OutputContractDiag; reasoning?: string; reasoning_source?: string; reasoning_duration_ms?: number; reasoning_auto_expand?: boolean }) => void
+    onDone: (data: { message_id: string; conversation_id: string; new_memories?: number; affinity_score?: number; variables?: Record<string, unknown>; final_content?: string; final_display_content?: string; mvu_runtime_view?: unknown; mvu_browser_sync?: MvuBrowserSync; token_budget?: TokenBudgetReport; emotion?: string; emotion_intensity?: number; output_contract?: import('../types').OutputContractDiag; reasoning?: string; reasoning_display?: string; reasoning_hidden?: boolean; reasoning_source?: string; reasoning_duration_ms?: number; reasoning_auto_expand?: boolean }) => void
     onError: (error: string, partialMessageId?: string) => void
     onMemoryRecall?: (memories: Array<{ content: string; relevance: number }>) => void
     onRelationshipChange?: (data: { level: number; level_name: string; affinity_score: number }) => void
@@ -27,18 +22,53 @@ export function sendMessage(
     onWorldInfoActivated?: (data: WorldInfoActivated) => void
     // ADR-1g strict：草稿不流式，只推阶段状态（drafting/structuring/…/done）
     onContractStage?: (stage: string) => void
-  }
+}
+
+// SSE 流式发送消息
+export function sendMessage(
+  conversationId: string,
+  content: string,
+  replyLength: string,
+  callbacks: ChatStreamCallbacks,
+): AbortController {
+  return _streamConversation(
+    conversationId,
+    'chat',
+    { content, reply_length: replyLength },
+    callbacks,
+  )
+}
+
+/** 继续最后一条 assistant；事件协议与 sendMessage 完全相同。 */
+export function continueMessage(
+  conversationId: string,
+  replyLength: string,
+  callbacks: ChatStreamCallbacks,
+): AbortController {
+  return _streamConversation(
+    conversationId,
+    'continue',
+    { reply_length: replyLength },
+    callbacks,
+  )
+}
+
+function _streamConversation(
+  conversationId: string,
+  action: 'chat' | 'continue',
+  body: Record<string, unknown>,
+  callbacks: ChatStreamCallbacks,
 ): AbortController {
   const controller = new AbortController()
   const token = localStorage.getItem('token')
 
-  fetch(`/api/v1/conversations/${conversationId}/chat`, {
+  fetch(`/api/v1/conversations/${conversationId}/${action}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ content, reply_length: replyLength }),
+    body: JSON.stringify(body),
     signal: controller.signal,
   })
     .then(async (response) => {
@@ -118,7 +148,7 @@ export function watchLive(
     onToken: (token: string) => void
     /** ADR-8 思维链：旁观流同样分开传思考。 */
     onReasoning?: (delta: string) => void
-    onDone: (data: { message_id: string; conversation_id: string; final_content?: string; final_display_content?: string; mvu_runtime_view?: unknown; mvu_browser_sync?: MvuBrowserSync; token_budget?: TokenBudgetReport; emotion?: string; emotion_intensity?: number; output_contract?: import('../types').OutputContractDiag; reasoning?: string; reasoning_source?: string; reasoning_duration_ms?: number; reasoning_auto_expand?: boolean }) => void
+    onDone: (data: { message_id: string; conversation_id: string; final_content?: string; final_display_content?: string; mvu_runtime_view?: unknown; mvu_browser_sync?: MvuBrowserSync; token_budget?: TokenBudgetReport; emotion?: string; emotion_intensity?: number; output_contract?: import('../types').OutputContractDiag; reasoning?: string; reasoning_display?: string; reasoning_hidden?: boolean; reasoning_source?: string; reasoning_duration_ms?: number; reasoning_auto_expand?: boolean }) => void
     onMemoryRecall?: (memories: Array<{ content: string; relevance: number }>) => void
     onContractStage?: (stage: string) => void
     onError: () => void

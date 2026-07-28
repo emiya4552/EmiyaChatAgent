@@ -33,10 +33,17 @@ from app.services.output_contracts import (
 )
 from app.services.prompt_renderer import DEFAULT_TEMPLATE_BLOCKS
 from app.services.reasoning import (
+    BLOCK_JOINER,
     ReasoningStreamSplitter,
-    resolve_reasoning_config,
+    SOURCE_MIXED,
+    read_message_reasoning,
     resolve_source,
 )
+from app.services.reasoning_context import (
+    get_conversation_reasoning_scripts,
+    resolve_conversation_reasoning_config,
+)
+from app.services.regex_processor import RegexProcessor
 from app.services.token_budget import annotate_reasoning_usage, resolve_reply_max_tokens
 from app.utils.exceptions import AppException
 
@@ -95,16 +102,23 @@ def _stash_reasoning(
         final_state["reasoning_duration_ms"] = int((time.monotonic() - started_at) * 1000)
 
 
-def _reasoning_sse_fields(final_state: dict, cfg) -> dict:
+def _reasoning_sse_fields(final_state: dict, cfg, scripts: list[dict]) -> dict:
     """`message_done` 里的 reasoning 字段（无思考时返回空 dict，事件形状不变）。"""
     text = final_state.get("reasoning") or ""
-    if not text:
+    hidden = bool(final_state.get("reasoning_hidden"))
+    if not text and not hidden:
         return {}
-    fields = {
-        "reasoning": text,
+    fields: dict = {
         "reasoning_source": final_state.get("reasoning_source"),
         "reasoning_auto_expand": bool(cfg.auto_expand),
     }
+    if text:
+        fields["reasoning"] = text
+        fields["reasoning_display"] = RegexProcessor.apply_reasoning_to_text(
+            text, scripts, view="display"
+        )
+    if hidden:
+        fields["reasoning_hidden"] = True
     duration = final_state.get("reasoning_duration_ms")
     if duration is not None:
         fields["reasoning_duration_ms"] = duration
@@ -151,6 +165,67 @@ async def process_chat(
         reset_llm_config(token)
 
 
+async def process_continue(
+    db: AsyncSession,
+    conversation_id: UUID,
+    user_id: UUID,
+    reply_length: str = "medium",
+) -> AsyncGenerator[str, None]:
+    """继续最后一条 assistant 消息，不新增用户楼层或 assistant 楼层。"""
+    result = await db.execute(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user_id,
+        )
+    )
+    conversation = result.scalar_one_or_none()
+    if conversation is None:
+        return
+
+    target_result = await db.execute(
+        select(Message)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.role == "assistant",
+        )
+        .order_by(Message.created_at.desc())
+        .limit(1)
+    )
+    target = target_result.scalar_one_or_none()
+    if target is None:
+        yield f"event: error\ndata: {json.dumps({'error': '没有可继续的 AI 回复'}, ensure_ascii=False)}\n\n"
+        return
+
+    # 分析节点仍需要本轮主题；复用最后一条用户消息，但不重新落库。
+    user_result = await db.execute(
+        select(Message)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.role == "user",
+        )
+        .order_by(Message.created_at.desc())
+        .limit(1)
+    )
+    last_user = user_result.scalar_one_or_none()
+    seed = (last_user.content if last_user else "继续") or "继续"
+
+    llm_cfg = await resolve_llm_config(db, user_id, conversation.chat_config)
+    token = bind_llm_config(llm_cfg)
+    try:
+        async for event in _process_chat_inner(
+            db,
+            conversation,
+            user_id,
+            seed,
+            reply_length,
+            llm_cfg,
+            continuation_target=target,
+        ):
+            yield event
+    finally:
+        reset_llm_config(token)
+
+
 async def _process_chat_inner(
     db: AsyncSession,
     conversation: Conversation,
@@ -158,6 +233,7 @@ async def _process_chat_inner(
     content: str,
     reply_length: str,
     llm_cfg: LlmConfig,
+    continuation_target: Message | None = None,
 ) -> AsyncGenerator[str, None]:
     """聊天主流程，内部使用 LangGraph State Graph 编排执行。
 
@@ -165,14 +241,15 @@ async def _process_chat_inner(
     """
     conversation_id = conversation.id
 
-    # 2. 保存用户消息
-    user_msg = Message(
-        conversation_id=conversation_id,
-        role="user",
-        content=content,
-    )
-    db.add(user_msg)
-    await db.commit()
+    # 2. 普通聊天保存用户消息；Continue 复用上一轮输入，不制造假用户楼层。
+    if continuation_target is None:
+        user_msg = Message(
+            conversation_id=conversation_id,
+            role="user",
+            content=content,
+        )
+        db.add(user_msg)
+        await db.commit()
 
     # 2.5 加载当前 template 的启用 block 集合（功能开关）
     # 每个 dynamic block 的 dynamic_ref 都算一个 "feature key"；
@@ -265,6 +342,10 @@ async def _process_chat_inner(
         "affinity_score": None,
         "error": None,
         "reply_length": reply_length,
+        "is_continuation": continuation_target is not None,
+        "continuation_message_id": (
+            continuation_target.id if continuation_target is not None else None
+        ),
         "mvu_scope": {},
         "mvu_double_ai_ops": [],
         "enabled_blocks": enabled_blocks,
@@ -335,6 +416,32 @@ async def _process_chat_inner(
         logger.warning("build_prompt 未产出 messages，无法生成回复")
         yield f"event: error\ndata: {json.dumps({'error': '回复生成失败'}, ensure_ascii=False)}\n\n"
         return
+
+
+    reasoning_scripts = await get_conversation_reasoning_scripts(db, conversation)
+    reasoning_cfg = await resolve_conversation_reasoning_config(
+        db, conversation, account_config, reasoning_scripts
+    )
+
+    if continuation_target is not None:
+        prior_thought = read_message_reasoning(continuation_target.data)
+        if not (continuation_target.content or "").strip() and prior_thought:
+            # ST Continue from reasoning 特例：即使 add_to_prompts=off，也强制带回半截思考。
+            prompt_thought = RegexProcessor.apply_reasoning_to_text(
+                prior_thought, reasoning_scripts, view="prompt"
+            )
+            wrapped = (
+                f"{reasoning_cfg.prompt_prefix}{prompt_thought}"
+                f"{reasoning_cfg.prompt_suffix}"
+            )
+            instruction = (
+                "请从下面尚未完成的思考继续，完成后只输出最终正文；不要复述已有思考。\n"
+                f"{wrapped}"
+            )
+        else:
+            instruction = "请无缝继续上一条 assistant 回复，不要重复已有内容。"
+        messages = [*messages, {"role": "user", "content": instruction}]
+        final_state["messages"] = messages
 
     buffer: list[str] = []
     chat_config = conversation.chat_config or {}
@@ -420,7 +527,6 @@ async def _process_chat_inner(
     # 没进过 buffer，那条硬红线就是结构性成立的，而不是靠每个下游各自再过滤一遍。
     #   · 原生通道：delta.reasoning_content → LlmStreamChunk.reasoning，压根不进 content。
     #   · 标签通道：ReasoningStreamSplitter 增量把 <prefix>…<suffix> 从 content 里切开。
-    reasoning_cfg = resolve_reasoning_config(account_config, chat_config)
     reasoning_buffer: list[str] = []
     native_reasoning = False
     splitter = (
@@ -429,6 +535,8 @@ async def _process_chat_inner(
         else None
     )
     reasoning_started_at: float | None = None
+    generation_started_at = time.monotonic()
+    first_visible_at: float | None = None
 
     async def _emit_reasoning(delta: str):
         """把思考增量单独下发。**绝不走 message_delta**（决策 7：不流进正文气泡）。"""
@@ -468,6 +576,9 @@ async def _process_chat_inner(
                     yield await _emit_reasoning(thought)
             if not token:
                 continue
+
+            if first_visible_at is None:
+                first_visible_at = time.monotonic()
 
             buffer.append(token)
             # strict：草稿不流式暴露；前端只看阶段状态，最终一次性替换（ADR-1g）。
@@ -524,10 +635,40 @@ async def _process_chat_inner(
         mvu_tool_meta["mode"],
     )
 
-    final_state["assistant_reply"] = "".join(buffer)
+    generated_segment = "".join(buffer)
+    prior_content = (
+        (continuation_target.content or "") if continuation_target is not None else ""
+    )
+    final_state["assistant_reply"] = prior_content + generated_segment
     _stash_reasoning(
         final_state, reasoning_buffer, native_reasoning, splitter, reasoning_started_at,
     )
+    if (
+        reasoning_cfg.enabled
+        and reasoning_cfg.show_hidden
+        and not (final_state.get("reasoning") or "")
+    ):
+        # ST Show Hidden 的可观测近似：请求开始到首个可见正文 token。供应商没有回传
+        # CoT 文本时无法知道真正的内部思考边界，这段等待时间是唯一可靠且不伪造内容的指标。
+        hidden_end = first_visible_at or time.monotonic()
+        final_state["reasoning_hidden"] = True
+        final_state["reasoning_duration_ms"] = max(
+            0, int((hidden_end - generation_started_at) * 1000)
+        )
+    if continuation_target is not None:
+        prior_thought = read_message_reasoning(continuation_target.data)
+        new_thought = final_state.get("reasoning") or ""
+        if prior_thought and new_thought:
+            final_state["reasoning"] = f"{prior_thought}{BLOCK_JOINER}{new_thought}"
+            final_state["reasoning_source"] = SOURCE_MIXED
+        elif prior_thought:
+            final_state["reasoning"] = prior_thought
+            final_state["reasoning_source"] = (
+                (continuation_target.data or {}).get("reasoning_source") or "manual"
+            )
+            prior_duration = (continuation_target.data or {}).get("reasoning_duration_ms")
+            if prior_duration is not None:
+                final_state["reasoning_duration_ms"] = prior_duration
     _reasoning_text = final_state.get("reasoning") or ""
     if _reasoning_text:
         logger.info(
@@ -550,18 +691,37 @@ async def _process_chat_inner(
         else:
             _hint = "[没有收到回复]"
         yield f"event: message_delta\ndata: {json.dumps({'content': _hint}, ensure_ascii=False)}\n\n"
+        _empty_post: dict = {}
+        if _reasoning_text:
+            # P3：只有思考没正文也必须落成可 Continue 的 assistant 消息。落库仍只经过
+            # node_post_process；新消息正文为空，Continue 则保留目标消息既有正文，reasoning
+            # 留在 Message.data。
+            try:
+                _empty_post = await node_post_process(final_state)
+            except Exception:
+                logger.exception("reasoning-only 消息落库失败")
         _empty_done: dict = {
-            "message_id": "",
+            "message_id": _empty_post.get("assistant_message_id") or "",
             "conversation_id": str(conversation_id),
-            "new_memories": 0,
+            "new_memories": _empty_post.get("new_memories_count", 0),
+            # Continue 可能只追加了 reasoning；node_post_process 此时仍会把原正文写回
+            # 同一条消息。SSE 必须回传这份完整正文，不能用本轮 generated_segment（空串）
+            # 覆盖前端，否则会与数据库分叉。
+            "final_content": final_state.get("assistant_reply") or "",
+            "final_display_content": (
+                final_state.get("assistant_display")
+                or final_state.get("assistant_reply")
+                or ""
+            ),
         }
         if _reasoning_text:
-            _empty_done.update(_reasoning_sse_fields(final_state, reasoning_cfg))
+            _empty_done.update(
+                _reasoning_sse_fields(final_state, reasoning_cfg, reasoning_scripts)
+            )
         yield f"event: message_done\ndata: {json.dumps(_empty_done, ensure_ascii=False)}\n\n"
         return
 
     # 5.5 尾部模板续写通过输出契约执行器统一处理。
-    final_state["assistant_reply"] = "".join(buffer)
     output_contract = compile_contract(
         _wi_for_contract,  # MVU 卡为空 → 契约整体关闭（ADR-0022b，见上）
         chat_config,
@@ -617,7 +777,11 @@ async def _process_chat_inner(
             local_bucket = scope.get("local") or {}
             stat_data = local_bucket.get("stat_data") or {}
             ops, double_ai_meta = await run_update_pass(
-                reply=final_state.get("assistant_reply") or "",
+                reply=(
+                    generated_segment
+                    if continuation_target is not None
+                    else (final_state.get("assistant_reply") or "")
+                ),
                 wi_activated=final_state.get("wi_activated"),
                 stat_data=stat_data if isinstance(stat_data, dict) else {},
             )
@@ -693,7 +857,9 @@ async def _process_chat_inner(
     }
     # ADR-8：思维链随 message_done 透出（前端渲染成气泡上方的折叠块）。
     # 无思考时这几个键完全不出现 —— 普通对话的事件形状与改造前一字不差。
-    msg_done_data.update(_reasoning_sse_fields(final_state, reasoning_cfg))
+    msg_done_data.update(
+        _reasoning_sse_fields(final_state, reasoning_cfg, reasoning_scripts)
+    )
     if affinity_score is not None:
         msg_done_data["affinity_score"] = affinity_score
     # ADR-0019：情绪后置到 post_process，随 message_done 透出（emoji 在回合结束时更新）
